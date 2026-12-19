@@ -23,7 +23,7 @@ export const inject = ['webServer', 'connection', 'connection.authentication'] a
 export interface Config {
   /** Minimum password length; defaults to 8 and cannot go below 8. */
   minPasswordLength?: number
-  /** Remote session cookie lifetime in days; defaults to 30. */
+  /** Remote session cookie lifetime in days; defaults to 7. */
   sessionTtlDays?: number
   /** Session cookie name; defaults to `dsh_auth`. */
   cookieName?: string
@@ -42,7 +42,7 @@ type ResolvedConfig = Required<Config>
 /** Schemastery validator for {@link Config}. */
 export const Config = z.object({
   minPasswordLength: z.natural().min(8).max(128).default(8),
-  sessionTtlDays: z.natural().min(1).max(365).default(30),
+  sessionTtlDays: z.natural().min(1).max(30).default(7),
   cookieName: z.string().min(1).default('dsh_auth'),
   cookieSecure: z.union([z.const('auto'), z.const('always'), z.const('never')]).default('auto'),
   rateLimitMaxFailures: z.natural().min(1).default(5),

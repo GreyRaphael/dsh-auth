@@ -8,7 +8,7 @@
 
 - **单密码登录（无需用户名）**：远程访问仅需输入一个固定密码；默认**不设置密码**，未设密前拒绝所有远程访问（fail-closed）。
 - **本机免弹窗**：`localhost` / `127.0.0.1` / `[::1]`（且无非回环 `X-Forwarded-Host`）直接走 DSH 原生本地认证，不会弹出本插件密码页。
-- **跨重启持久登录**：密码哈希（`scrypt`）、版本 epoch 与签名密钥原子保存在 `$DSH_HOME/dsh-auth/state.json`（权限 `0600`），完全不依赖 DSH 每次启动生成的 `?token=...`，重启 DSH 后远程登录 Cookie 继续有效（默认 30 天）。
+- **跨重启持久登录**：密码哈希（`scrypt`）、版本 epoch 与签名密钥原子保存在 `$DSH_HOME/dsh-auth/state.json`（权限 `0600`），完全不依赖 DSH 每次启动生成的 `?token=...`，重启 DSH 后远程登录 Cookie 继续有效（默认 7 天；密码本身永久有效）。
 - **纯 WebUI 配置**：在 DSH WebUI「设置 → 远程访问」（或「插件 → dsh-auth」）即可设置/修改/清除密码、下线全部远程会话，无需额外 CLI。
 - **零外部存储依赖**：不 monkey-patch `webServer`，不依赖 `@deepseek-ai/dsh-storage-domain`。
 - **即时吊销**：修改密码、清除密码或点击「下线全部远程会话」会立即轮换密钥并释放远程 Peer，断开活跃 WebSocket。
@@ -56,14 +56,14 @@ dsh plugin --profile web add /home/gewei/dsh-auth
   name: dsh-auth
   config:
     minPasswordLength: 8
-    sessionTtlDays: 30
+    sessionTtlDays: 7
     cookieSecure: auto
 ```
 
 | 配置项 | 默认值 | 说明 |
 | --- | --- | --- |
 | `minPasswordLength` | `8` | 最小密码长度（下限 `8`，上限 `128`），同时强制包含大小写字母和数字 |
-| `sessionTtlDays` | `30` | 远程登录 Cookie 有效期（天，范围 `1`～`365`） |
+| `sessionTtlDays` | `7` | 远程登录态 Cookie 保持时长（天，范围 `1`～`30`；更高安全性场景可调至 `1`） |
 | `cookieName` | `dsh_auth` | 会话 Cookie 名称 |
 | `cookieSecure` | `auto` | `auto`（HTTPS 或 `X-Forwarded-Proto: https` 时启用 `Secure`）、`always` 或 `never` |
 | `rateLimitMaxFailures` | `5` | 窗口期内连续失败多少次触发临时锁定 |

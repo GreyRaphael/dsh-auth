@@ -245,6 +245,13 @@ describe('dsh-auth host integration', () => {
       expect(localOk.status).toBe(200)
       expect(localOk.body).toBe('ok:native-owner:/')
 
+      const statusRes = await send(h1.port, {
+        path: '/auth/api/status',
+        headers: { host: localHost, 'x-native-cookie': '1' },
+      })
+      expect(statusRes.status).toBe(200)
+      expect(JSON.parse(statusRes.body).sessionTtlDays).toBe(7)
+
       // 2. Spoofing localhost without native cookie is still rejected by DSH native auth.
       const spoofed = await send(h1.port, { path: '/', headers: { host: localHost } })
       expect(spoofed.status).toBe(401)
@@ -345,6 +352,7 @@ describe('dsh-auth host integration', () => {
       expect(loginOk.headers.location).toBe('/')
       const setCookie = String(loginOk.headers['set-cookie'])
       expect(setCookie).toContain('dsh_auth=')
+      expect(setCookie).toContain('Max-Age=604800')
       expect(setCookie).not.toContain('; Secure')
       const cookieVal = parseCookie(setCookie.split(';')[0], 'dsh_auth')
       expect(cookieVal).toBeTruthy()
