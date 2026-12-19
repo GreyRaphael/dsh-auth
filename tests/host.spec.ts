@@ -229,6 +229,12 @@ afterEach(async () => {
 })
 
 describe('dsh-auth host integration', () => {
+  it('rejects invalid cookieName characters in Config', () => {
+    expect(() => dshAuth.Config({ cookieName: 'bad;name' })).toThrow()
+    expect(() => dshAuth.Config({ cookieName: 'bad name' })).toThrow()
+    expect(dshAuth.Config({ cookieName: 'dsh_auth-1' }).cookieName).toBe('dsh_auth-1')
+  })
+
   it('supports localhost bypass, initial setup, remote single-password login, restart survival, revocation, and host-fence security', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'dsh-auth-host-'))
     const stateFile = join(dir, 'state.json')

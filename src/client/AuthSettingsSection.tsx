@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type CSSProperties, type FormEvent, type ReactElement } from 'react'
+import { useCallback, useEffect, useRef, useState, type CSSProperties, type FormEvent, type ReactElement } from 'react'
 import { formatMessage, type AuthLocaleKey } from './locales.ts'
 
 interface AuthStatusResponse {
@@ -195,14 +195,10 @@ function mapApiError(payload: AuthMutationResponse, minLength: number, t: AuthSe
   return t('errGeneric')
 }
 
-function validateLocalPassword(password: string, minLength: number): string[] {
-  const missing: string[] = []
-  if (password.length < minLength) missing.push('minLength')
-  if (password.length > 128) missing.push('maxLength')
-  if (!/[A-Z]/.test(password)) missing.push('uppercase')
-  if (!/[a-z]/.test(password)) missing.push('lowercase')
-  if (!/[0-9]/.test(password)) missing.push('digit')
-  return missing
+async function requestJson<T>(url: string, init?: RequestInit): Promise<{ readonly ok: boolean; readonly data: T }> {
+  const response = await fetch(url, { credentials: 'same-origin', ...init })
+  const data = await response.json() as T
+  return { ok: response.ok, data }
 }
 
 /**
@@ -221,13 +217,17 @@ export function AuthSettingsSection({ t }: AuthSettingsSectionProps): ReactEleme
   const [notice, setNotice] = useState<string | undefined>(undefined)
   const [confirmingClear, setConfirmingClear] = useState(false)
   const [copied, setCopied] = useState(false)
+  const copyTimerRef = useRef<number | undefined>(undefined)
+
+  useEffect(() => () => {
+    if (copyTimerRef.current !== undefined) window.clearTimeout(copyTimerRef.current)
+  }, [])
 
   const loadStatus = useCallback(async (): Promise<void> => {
     setLoadFailed(false)
     try {
-      const response = await fetch('/auth/api/status', { credentials: 'same-origin' })
-      if (!response.ok) throw new Error(`HTTP ${response.status}`)
-      const data = await response.json() as AuthStatusResponse
+      const { ok, data } = await requestJson<AuthStatusResponse>('/auth/api/status')
+      if (!ok) throw new Error('status request failed')
       setStatus(data)
     } catch {
       setLoadFailed(true)
@@ -251,24 +251,17 @@ export function AuthSettingsSection({ t }: AuthSettingsSectionProps): ReactEleme
       setError(t('errMismatch'))
       return
     }
-    const missing = validateLocalPassword(password, status.minPasswordLength)
-    if (missing.length > 0) {
-      setError(missing.map(rule => mapMissingRule(rule, status.minPasswordLength, t)).join(' '))
-      return
-    }
     setBusy(true)
     try {
-      const response = await fetch('/auth/api/password', {
+      const { ok, data } = await requestJson<AuthMutationResponse>('/auth/api/password', {
         method: 'POST',
-        credentials: 'same-origin',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({
           password,
           ...(status.configured && !status.isLoopback ? { currentPassword } : {}),
         }),
       })
-      const data = await response.json() as AuthMutationResponse
-      if (!response.ok || !data.ok) {
+      if (!ok || !data.ok) {
         setError(mapApiError(data, status.minPasswordLength, t))
         return
       }
@@ -293,12 +286,8 @@ export function AuthSettingsSection({ t }: AuthSettingsSectionProps): ReactEleme
     setError(undefined)
     setNotice(undefined)
     try {
-      const response = await fetch('/auth/api/sessions/revoke', {
-        method: 'POST',
-        credentials: 'same-origin',
-      })
-      const data = await response.json() as AuthMutationResponse
-      if (!response.ok || !data.ok) {
+      const { ok, data } = await requestJson<AuthMutationResponse>('/auth/api/sessions/revoke', { method: 'POST' })
+      if (!ok || !data.ok) {
         setError(mapApiError(data, status?.minPasswordLength ?? 8, t))
         return
       }
@@ -319,12 +308,8 @@ export function AuthSettingsSection({ t }: AuthSettingsSectionProps): ReactEleme
     setError(undefined)
     setNotice(undefined)
     try {
-      const response = await fetch('/auth/api/password', {
-        method: 'DELETE',
-        credentials: 'same-origin',
-      })
-      const data = await response.json() as AuthMutationResponse
-      if (!response.ok || !data.ok) {
+      const { ok, data } = await requestJson<AuthMutationResponse>('/auth/api/password', { method: 'DELETE' })
+      if (!ok || !data.ok) {
         setError(mapApiError(data, status?.minPasswordLength ?? 8, t))
         return
       }
@@ -340,19 +325,27 @@ export function AuthSettingsSection({ t }: AuthSettingsSectionProps): ReactEleme
 
   const onLogout = useCallback(async (): Promise<void> => {
     setBusy(true)
+    setError(undefined)
     try {
-      await fetch('/auth/logout', { method: 'POST', credentials: 'same-origin' })
+      const response = await fetch('/auth/logout', { method: 'POST', credentials: 'same-origin' })
+      if (!response.ok) {
+        setError(t('errGeneric'))
+        return
+      }
       window.location.assign('/auth/login')
+    } catch {
+      setError(t('errGeneric'))
     } finally {
       setBusy(false)
     }
-  }, [])
+  }, [t])
 
   const onCopySnippet = useCallback(async (): Promise<void> => {
     try {
       await navigator.clipboard.writeText(TRUSTED_HOSTS_SNIPPET)
       setCopied(true)
-      window.setTimeout(() => setCopied(false), 1800)
+      if (copyTimerRef.current !== undefined) window.clearTimeout(copyTimerRef.current)
+      copyTimerRef.current = window.setTimeout(() => setCopied(false), 1800)
     } catch {
       setCopied(false)
     }
@@ -376,8 +369,6 @@ export function AuthSettingsSection({ t }: AuthSettingsSectionProps): ReactEleme
   if (!status) {
     return <div style={styles.root}><p style={styles.desc}>{t('loading')}</p></div>
   }
-
-  const canEditForm = status.isLoopback || status.configured
 
   return (
     <div style={styles.root}>
@@ -426,10 +417,7 @@ export function AuthSettingsSection({ t }: AuthSettingsSectionProps): ReactEleme
         <h3 style={styles.sectionTitle}>
           {status.configured ? t('formTitleChange') : t('formTitleSet')}
         </h3>
-        {!canEditForm ? (
-          <p style={styles.desc}>{t('remoteSetupBlocked')}</p>
-        ) : (
-          <form onSubmit={(event) => void onSubmit(event)} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+        <form onSubmit={(event) => void onSubmit(event)} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
             {status.configured && !status.isLoopback ? (
               <div style={styles.field}>
                 <label htmlFor="dsh-auth-current-password" style={styles.label}>{t('currentPassword')}</label>
@@ -478,7 +466,6 @@ export function AuthSettingsSection({ t }: AuthSettingsSectionProps): ReactEleme
               </button>
             </div>
           </form>
-        )}
       </section>
 
       {status.configured || !status.isLoopback ? (

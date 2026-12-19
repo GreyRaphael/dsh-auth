@@ -1,4 +1,5 @@
-import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { createHmac } from 'node:crypto'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -43,15 +44,19 @@ describe('password validation and scrypt hashing', () => {
 })
 
 describe('session tokens and cookies', () => {
-  it('signs and verifies tokens bound to secret, version, and expiry', () => {
+  it('signs and verifies tokens bound to secret and expiry, including legacy payloads with v', () => {
     const now = 1_700_000_000_000
-    const token = signSessionToken('secret-1', 2, 60, now)
-    expect(verifySessionToken(token, 'secret-1', 2, now + 59_000)).toBe(true)
-    expect(verifySessionToken(token, 'secret-1', 2, now + 60_000)).toBe(false)
-    expect(verifySessionToken(token, 'secret-1', 3, now)).toBe(false)
-    expect(verifySessionToken(token, 'secret-2', 2, now)).toBe(false)
-    expect(verifySessionToken(`${token}x`, 'secret-1', 2, now)).toBe(false)
-    expect(verifySessionToken('malformed', 'secret-1', 2, now)).toBe(false)
+    const token = signSessionToken('secret-1', 60, now)
+    expect(verifySessionToken(token, 'secret-1', now + 59_000)).toBe(true)
+    expect(verifySessionToken(token, 'secret-1', now + 60_000)).toBe(false)
+    expect(verifySessionToken(token, 'secret-2', now)).toBe(false)
+    expect(verifySessionToken(`${token}x`, 'secret-1', now)).toBe(false)
+    expect(verifySessionToken('malformed', 'secret-1', now)).toBe(false)
+
+    // Legacy tokens carrying `{ v, exp }` remain valid when signed with the active secret.
+    const legacyPayload = Buffer.from(JSON.stringify({ v: 2, exp: now + 60_000 }), 'utf8').toString('base64url')
+    const legacySig = createHmac('sha256', 'secret-1').update(legacyPayload).digest('base64url')
+    expect(verifySessionToken(`${legacyPayload}.${legacySig}`, 'secret-1', now + 10_000)).toBe(true)
   })
 
   it('parses, formats, and decides Secure cookie attributes accurately', () => {
@@ -113,6 +118,24 @@ describe('AuthStateStore persistence and revocation', () => {
     expect(reloaded.verifySession(token3)).toBe(false)
     expect(await reloaded.verify('NewPass1')).toBe(false)
     expect(JSON.parse(readFileSync(file, 'utf8')).passwordHash).toBeNull()
+  })
+
+  it('loads legacy state files containing passwordVersion seamlessly', async () => {
+    const file = makeTempStateFile()
+    mkdirSync(join(file, '..'), { recursive: true })
+    const hash = await hashPassword('LegacyPass1')
+    writeFileSync(file, JSON.stringify({
+      version: 1,
+      passwordHash: hash,
+      passwordVersion: 2,
+      sessionSecret: 'legacy-secret',
+      updatedAt: '2026-12-19T00:00:00.000Z',
+    }), 'utf8')
+    const loaded = new AuthStateStore(file)
+    expect(loaded.hasPassword).toBe(true)
+    expect(await loaded.verify('LegacyPass1')).toBe(true)
+    const legacyToken = signSessionToken('legacy-secret', 60)
+    expect(loaded.verifySession(legacyToken)).toBe(true)
   })
 
   it('throws loudly when the state file is corrupt', () => {

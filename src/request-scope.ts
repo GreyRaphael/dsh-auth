@@ -40,6 +40,16 @@ export function isLoopbackRequest(headers: HeaderBag): boolean {
 }
 
 /**
+ * Return the display host label preferring the first `X-Forwarded-Host` entry.
+ * @param headers - Request header collection.
+ * @returns Host authority string, falling back to `'dsh'`.
+ */
+export function hostLabel(headers: HeaderBag): string {
+  const forwarded = getHeader(headers, 'x-forwarded-host')?.split(',')[0]?.trim()
+  return forwarded || getHeader(headers, 'host') || 'dsh'
+}
+
+/**
  * Restrict redirect targets to safe relative application paths outside `/auth`.
  * @param raw - Untrusted `next` parameter from query or form body.
  * @returns Safe relative path, falling back to `'/'`.
@@ -101,10 +111,11 @@ export class RateLimiter {
    * @returns Allowed flag, or remaining cooldown in whole seconds.
    */
   check(key: string): RateLimitCheck {
-    const timestamps = this.active(key, this.now())
+    const now = this.now()
+    const timestamps = this.active(key, now)
     if (timestamps.length < this.maxFailures) return { allowed: true }
-    const oldest = timestamps[0] ?? this.now()
-    const retryAfterSeconds = Math.max(1, Math.ceil((oldest + this.windowMs - this.now()) / 1000))
+    const oldest = timestamps[0] ?? now
+    const retryAfterSeconds = Math.max(1, Math.ceil((oldest + this.windowMs - now) / 1000))
     return { allowed: false, retryAfterSeconds }
   }
 

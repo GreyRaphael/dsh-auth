@@ -2,7 +2,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { ConnectionLike, WebRoute, WebServerLike } from './host-types.ts'
 import { renderLoginPage } from './login-page.ts'
 import type { RemotePeerPool } from './peer-pool.ts'
-import { isLoopbackRequest, sanitizeNext, type RateLimiter } from './request-scope.ts'
+import { hostLabel, isLoopbackRequest, sanitizeNext, type RateLimiter } from './request-scope.ts'
 import {
   buildClearCookie,
   buildSessionCookie,
@@ -14,8 +14,6 @@ import {
 } from './session.ts'
 import type { AuthStateStore } from './state.ts'
 
-/** Prefix reserving all endpoints owned by this plugin. */
-export const AUTH_PATH_PREFIX = '/auth'
 /** Login page and form submission endpoint. */
 export const LOGIN_PATH = '/auth/login'
 /** Logout endpoint clearing the remote session cookie. */
@@ -105,11 +103,6 @@ function redirect(res: ServerResponse, location: string): void {
   res.end()
 }
 
-function hostLabel(req: IncomingMessage): string {
-  const forwarded = getHeader(req.headers, 'x-forwarded-host')?.split(',')[0]?.trim()
-  return forwarded || getHeader(req.headers, 'host') || 'dsh'
-}
-
 function isCrossSite(req: IncomingMessage): boolean {
   return getHeader(req.headers, 'sec-fetch-site')?.toLowerCase() === 'cross-site'
 }
@@ -128,7 +121,8 @@ function secureFor(deps: AuthRoutesDeps, req: IncomingMessage): boolean {
 
 /**
  * Check whether an HTTP request carries a valid signed remote session cookie.
- * @param deps - Shared route dependencies.
+ * @param state - Durable auth state store verifying the cookie signature.
+ * @param cookieName - Configured session cookie name.
  * @param headers - Request headers containing `Cookie`.
  * @returns True only when a password is configured and the cookie validates.
  */
@@ -147,7 +141,7 @@ function createLoginRoute(deps: AuthRoutesDeps): WebRoute {
     path: LOGIN_PATH,
     auth: 'anonymous',
     async handler(req, res) {
-      const host = hostLabel(req)
+      const host = hostLabel(req.headers)
       if (req.method === 'GET' || req.method === 'HEAD') {
         const url = new URL(req.url ?? LOGIN_PATH, 'http://dsh.invalid')
         const next = sanitizeNext(url.searchParams.get('next'))

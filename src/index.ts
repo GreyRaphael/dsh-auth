@@ -3,14 +3,14 @@ import z from '@deepseek-ai/schemastery'
 import './host-types.ts'
 import { renderUnconfiguredPage } from './login-page.ts'
 import { RemotePeerPool } from './peer-pool.ts'
-import { isHtmlNavigation, isLoopbackRequest, RateLimiter, sanitizeNext } from './request-scope.ts'
+import { hostLabel, isHtmlNavigation, isLoopbackRequest, RateLimiter, sanitizeNext } from './request-scope.ts'
 import {
   buildAuthRoutes,
   hasValidRemoteSession,
   LOGIN_PATH,
   LOGOUT_PATH,
 } from './routes.ts'
-import { getHeader, type CookieSecureMode } from './session.ts'
+import { type CookieSecureMode } from './session.ts'
 import { AuthStateStore, defaultStatePath } from './state.ts'
 
 /** Stable Cordis plugin name for dsh-auth. */
@@ -43,7 +43,7 @@ type ResolvedConfig = Required<Config>
 export const Config = z.object({
   minPasswordLength: z.natural().min(8).max(128).default(8),
   sessionTtlDays: z.natural().min(1).max(30).default(7),
-  cookieName: z.string().min(1).default('dsh_auth'),
+  cookieName: z.string().pattern(/^[A-Za-z0-9_-]+$/).default('dsh_auth'),
   cookieSecure: z.union([z.const('auto'), z.const('always'), z.const('never')]).default('auto'),
   rateLimitMaxFailures: z.natural().min(1).default(5),
   rateLimitWindowSeconds: z.natural().min(10).default(60),
@@ -59,11 +59,6 @@ const UNAUTHORIZED_UPGRADE = [
   '',
   'unauthorized',
 ].join('\r\n')
-
-function hostLabel(headers: Record<string, string | string[] | undefined>): string {
-  const forwarded = getHeader(headers, 'x-forwarded-host')?.split(',')[0]?.trim()
-  return forwarded || getHeader(headers, 'host') || 'dsh'
-}
 
 /**
  * Mount the single-password remote access gate onto DSH 0.3 native seams.

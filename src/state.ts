@@ -13,7 +13,6 @@ const SECRET_BYTES = 32
 export interface PersistedAuthState {
   readonly version: typeof STATE_VERSION
   readonly passwordHash: string | null
-  readonly passwordVersion: number
   readonly sessionSecret: string
   readonly updatedAt: string | null
 }
@@ -46,7 +45,6 @@ function createInitialState(): PersistedAuthState {
   return {
     version: STATE_VERSION,
     passwordHash: null,
-    passwordVersion: 1,
     sessionSecret: generateSecret(),
     updatedAt: null,
   }
@@ -69,19 +67,16 @@ function parsePersistedState(raw: string, path: string): PersistedAuthState {
   if (record.passwordHash !== null && typeof record.passwordHash !== 'string') {
     throw new Error(`dsh-auth: invalid passwordHash in ${path}`)
   }
-  if (typeof record.passwordVersion !== 'number' || !Number.isSafeInteger(record.passwordVersion) || record.passwordVersion < 1) {
-    throw new Error(`dsh-auth: invalid passwordVersion in ${path}`)
-  }
   if (typeof record.sessionSecret !== 'string' || record.sessionSecret.length === 0) {
     throw new Error(`dsh-auth: invalid sessionSecret in ${path}`)
   }
   if (record.updatedAt !== null && typeof record.updatedAt !== 'string') {
     throw new Error(`dsh-auth: invalid updatedAt in ${path}`)
   }
+  // Older state files may include `passwordVersion`; ignore it because secret rotation already revokes sessions.
   return {
     version: STATE_VERSION,
     passwordHash: record.passwordHash,
-    passwordVersion: record.passwordVersion,
     sessionSecret: record.sessionSecret,
     updatedAt: record.updatedAt,
   }
@@ -157,17 +152,17 @@ export class AuthStateStore {
    */
   verifySession(token: string | undefined, nowMs: number = Date.now()): boolean {
     if (this.state.passwordHash === null) return false
-    return verifySessionToken(token, this.state.sessionSecret, this.state.passwordVersion, nowMs)
+    return verifySessionToken(token, this.state.sessionSecret, nowMs)
   }
 
   /**
-   * Mint a new session token bound to the current secret and password version.
+   * Mint a new session token signed with the current secret.
    * @param ttlSeconds - Session lifetime in seconds.
    * @param nowMs - Current timestamp in milliseconds.
    * @returns Signed session token string.
    */
   signSession(ttlSeconds: number, nowMs: number = Date.now()): string {
-    return signSessionToken(this.state.sessionSecret, this.state.passwordVersion, ttlSeconds, nowMs)
+    return signSessionToken(this.state.sessionSecret, ttlSeconds, nowMs)
   }
 
   /**
@@ -181,10 +176,9 @@ export class AuthStateStore {
     if (!check.ok) return check
     const passwordHash = await hashPassword(password)
     const updatedAt = new Date().toISOString()
-    await this.commit((current) => ({
+    await this.commit(() => ({
       version: STATE_VERSION,
       passwordHash,
-      passwordVersion: current.passwordVersion + 1,
       sessionSecret: generateSecret(),
       updatedAt,
     }))
@@ -194,20 +188,18 @@ export class AuthStateStore {
   /** Clear the configured password, disable remote access, and invalidate all sessions. */
   async clearPassword(): Promise<void> {
     const updatedAt = new Date().toISOString()
-    await this.commit((current) => ({
+    await this.commit(() => ({
       version: STATE_VERSION,
       passwordHash: null,
-      passwordVersion: current.passwordVersion + 1,
       sessionSecret: generateSecret(),
       updatedAt,
     }))
   }
 
-  /** Rotate the session secret and epoch so every issued cookie stops validating immediately. */
+  /** Rotate the session secret so every issued cookie stops validating immediately. */
   async revokeSessions(): Promise<void> {
     await this.commit((current) => ({
       ...current,
-      passwordVersion: current.passwordVersion + 1,
       sessionSecret: generateSecret(),
     }), this.persisted || this.state.passwordHash !== null)
   }

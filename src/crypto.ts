@@ -1,4 +1,4 @@
-import { randomBytes, scrypt, scryptSync, timingSafeEqual } from 'node:crypto'
+import { randomBytes, scrypt, timingSafeEqual } from 'node:crypto'
 
 /** Maximum accepted password length in characters. */
 export const PASSWORD_MAX_LENGTH = 128
@@ -19,16 +19,8 @@ export type PasswordValidationResult =
   | { readonly ok: true }
   | { readonly ok: false; readonly missing: readonly PasswordRule[] }
 
-/** Precomputed hash used to equalize verification latency when no password is configured. */
-export const DUMMY_HASH: string = encodeHash(
-  randomBytes(SALT_BYTES),
-  scryptSync('dsh-auth-dummy-password-0', randomBytes(SALT_BYTES), SCRYPT_KEYLEN, {
-    N: SCRYPT_N,
-    r: SCRYPT_R,
-    p: SCRYPT_P,
-    maxmem: SCRYPT_MAXMEM,
-  }),
-)
+/** Precomputed valid scrypt hash used to equalize verification latency when unconfigured. */
+export const DUMMY_HASH = 'scrypt$16384$8$1$ZHNoLWF1dGgtZHVtbXktMA$W3USmjhCaE4eGIz2YBjZUyhKU7eNb4eZNI5BoePWoM4'
 
 function encodeHash(salt: Buffer, derived: Buffer): string {
   return `${HASH_PREFIX}$${SCRYPT_N}$${SCRYPT_R}$${SCRYPT_P}$${salt.toString('base64url')}$${derived.toString('base64url')}`

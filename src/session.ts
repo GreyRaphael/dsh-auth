@@ -7,7 +7,6 @@ export type CookieSecureMode = 'auto' | 'always' | 'never'
 export type HeaderBag = Headers | Readonly<Record<string, string | readonly string[] | undefined>>
 
 interface SessionPayload {
-  readonly v: number
   readonly exp: number
 }
 
@@ -32,21 +31,18 @@ function hmacSign(secret: string, body: string): Buffer {
 }
 
 /**
- * Mint a stateless HMAC-SHA256 signed session token bound to a password version.
+ * Mint a stateless HMAC-SHA256 signed session token.
  * @param secret - Random server signing secret.
- * @param passwordVersion - Current password/session epoch.
  * @param ttlSeconds - Token lifetime in seconds.
  * @param nowMs - Current timestamp in milliseconds.
  * @returns Signed token formatted as `<base64url(payload)>.<base64url(signature)>`.
  */
 export function signSessionToken(
   secret: string,
-  passwordVersion: number,
   ttlSeconds: number,
   nowMs: number = Date.now(),
 ): string {
   const payload: SessionPayload = {
-    v: passwordVersion,
     exp: nowMs + ttlSeconds * 1000,
   }
   const encoded = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url')
@@ -55,17 +51,15 @@ export function signSessionToken(
 }
 
 /**
- * Verify a signed session token synchronously against secret, version, and expiry.
+ * Verify a signed session token synchronously against secret and expiry.
  * @param token - Raw token read from cookie.
  * @param secret - Current server signing secret.
- * @param expectedPasswordVersion - Active password/session epoch.
  * @param nowMs - Current timestamp in milliseconds.
- * @returns True when signature, version, and expiration are all valid.
+ * @returns True when signature and expiration are valid.
  */
 export function verifySessionToken(
   token: string | undefined,
   secret: string,
-  expectedPasswordVersion: number,
   nowMs: number = Date.now(),
 ): boolean {
   if (!token) return false
@@ -87,8 +81,7 @@ export function verifySessionToken(
   }
   if (typeof parsed !== 'object' || parsed === null) return false
   const record = parsed as Record<string, unknown>
-  return record.v === expectedPasswordVersion
-    && typeof record.exp === 'number'
+  return typeof record.exp === 'number'
     && Number.isFinite(record.exp)
     && record.exp > nowMs
 }
