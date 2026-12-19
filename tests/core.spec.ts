@@ -97,7 +97,9 @@ describe('AuthStateStore persistence and revocation', () => {
 
     const saved = await first.setPassword('Abcdef12', 8)
     expect(saved.ok).toBe(true)
-    expect(statSync(file).mode & 0o777).toBe(0o600)
+    if (process.platform !== 'win32') {
+      expect(statSync(file).mode & 0o777).toBe(0o600)
+    }
     const token = first.signSession(3600)
     expect(first.verifySession(token)).toBe(true)
 

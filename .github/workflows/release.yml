@@ -1,0 +1,71 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: GitHub Release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Verify tag matches package version
+        run: |
+          tag_version="${GITHUB_REF_NAME#v}"
+          package_version="$(node -p "require('./package.json').version")"
+          if [ "$tag_version" != "$package_version" ]; then
+            echo "::error::Tag ${GITHUB_REF_NAME} does not match package.json version ${package_version}"
+            exit 1
+          fi
+
+      - name: Verify release notes and CHANGELOG cover this version
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          node -e '
+          	const { readFileSync } = require("node:fs");
+          	const version = process.argv[1];
+          	const escape = s => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+          	const heading = new RegExp(`^##+\\s*\\[?${escape(version)}\\]?(?![\\d.])`, "m");
+
+          	const changelog = readFileSync("CHANGELOG.md", "utf8");
+          	if (!heading.test(changelog)) {
+          		throw new Error(`CHANGELOG.md has no "## [${version}]" section; add one before tagging`);
+          	}
+
+          	const notes = readFileSync(".github/release-notes.md", "utf8");
+          	if (!heading.test(notes)) {
+          		throw new Error(`.github/release-notes.md has no "## [${version}]" heading; every tag would reuse the same body`);
+          	}
+          	console.log(`release notes and CHANGELOG both cover ${version}`);
+          ' "$version"
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build
+        run: pnpm build
+
+      - name: Pack tarball
+        run: pnpm pack --pack-destination .
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          body_path: .github/release-notes.md
+          files: |
+            *.tgz

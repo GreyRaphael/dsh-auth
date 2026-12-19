@@ -1,0 +1,150 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+
+jobs:
+  check:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        node-version: [24]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node-version }}
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Typecheck
+        run: pnpm typecheck
+
+      - name: Test
+        run: pnpm test
+
+      - name: Build
+        run: pnpm build
+
+      - name: Verify package contents
+        shell: bash
+        run: |
+          pnpm pack --pack-destination "$RUNNER_TEMP/pack"
+          node -e '
+          	const { execFileSync } = require("node:child_process");
+          	const { readFileSync, readdirSync, mkdtempSync, existsSync } = require("node:fs");
+          	const { tmpdir } = require("node:os");
+          	const { join } = require("node:path");
+
+          	const dir = process.argv[1];
+          	const [tgz] = readdirSync(dir).filter(f => f.endsWith(".tgz"));
+          	if (!tgz) throw new Error(`no .tgz produced in ${dir}`);
+
+          	const tarBin = process.platform === "win32" && existsSync(join(process.env.SystemRoot || process.env.WINDIR || "C:\\Windows", "System32", "tar.exe"))
+          		? join(process.env.SystemRoot || process.env.WINDIR || "C:\\Windows", "System32", "tar.exe")
+          		: "tar";
+
+          	const tgzData = readFileSync(join(dir, tgz));
+
+          	// Pass archive via stdin to avoid path/colon parsing bugs in GNU tar on Windows/Git Bash.
+          	const listing = execFileSync(tarBin, ["-tz"], { input: tgzData, encoding: "utf8" });
+          	const entries = new Set(listing.split("\n").map(l => l.trim()));
+          	for (const required of [
+          		"package/lib/index.js",
+          		"package/lib/client.js",
+          		"package/lib/index.d.ts",
+          		"package/lib/client/index.d.ts",
+          		"package/cordis.patch.yml",
+          		"package/package.json",
+          		"package/README.md",
+          		"package/LICENSE",
+          	]) {
+          		if (!entries.has(required)) throw new Error(`missing from tarball: ${required}`);
+          	}
+
+          	const extract = mkdtempSync(join(tmpdir(), "pack-smoke-"));
+          	execFileSync(tarBin, ["-xz"], { cwd: extract, input: tgzData });
+          	const pkgRoot = join(extract, "package");
+          	const manifest = JSON.parse(readFileSync(join(pkgRoot, "package.json"), "utf8"));
+
+          	if (typeof manifest.engines?.dsh !== "string" || manifest.dsh?.engines !== undefined) {
+          		throw new Error("package.json must declare engines.dsh at top level (not under dsh.engines)");
+          	}
+
+          	// 1. Both bundles must be syntactically valid JavaScript.
+          	for (const file of [manifest.main, "lib/client.js"]) {
+          		execFileSync(process.execPath, ["--check", join(pkgRoot, file)], { stdio: "inherit" });
+          	}
+
+          	// 2. The client bundle registers itself with the host module loader.
+          	const clientSrc = readFileSync(join(pkgRoot, "lib/client.js"), "utf8");
+          	if (!clientSrc.includes("__ModuleLoader__.load")) {
+          		throw new Error("lib/client.js does not call window.__ModuleLoader__.load");
+          	}
+
+          	// 3. Every module-table request the bundle makes must be served by the
+          	//    shell baseline (PLATFORM_MODULES in dsh >=0.3.0-rc.1, matching both
+          	//    package-root and `/client` spellings via stripClientSuffix) or
+          	//    declared in dsh.client.external, and every dsh.client.external entry
+          	//    must be a non-baseline module the bundle actually requires.
+          	const platformModules = new Set([
+          		"react",
+          		"react/jsx-runtime",
+          		"react-dom",
+          		"react-dom/client",
+          		"@deepseek-ai/cordis",
+          		"zod",
+          		"@tanstack/react-virtual",
+          		"@deepseek-ai/dsh-client-store",
+          		"@deepseek-ai/dsh-client-ui-slots",
+          		"@deepseek-ai/dsh-client-ui-primitives",
+          		"@deepseek-ai/dsh-client-ui-dockkit",
+          	]);
+          	const isPlatformModule = (spec) =>
+          		platformModules.has(spec) ||
+          		(spec.endsWith("/client") && platformModules.has(spec.slice(0, -"/client".length)));
+          	const requires = new Set(
+          		[...clientSrc.matchAll(/require\(\s*["\x27]([^"\x27]+)["\x27]\s*\)/g)].map(m => m[1]),
+          	);
+          	const external = new Set(manifest.dsh?.client?.external ?? []);
+          	for (const spec of requires) {
+          		if (!isPlatformModule(spec) && !external.has(spec)) {
+          			throw new Error(`lib/client.js requires ${spec}, which is neither a platform module nor declared in dsh.client.external`);
+          		}
+          	}
+          	for (const spec of external) {
+          		if (isPlatformModule(spec)) {
+          			throw new Error(`dsh.client.external declares baseline platform module ${spec}`);
+          		}
+          		if (!requires.has(spec)) {
+          			throw new Error(`dsh.client.external declares ${spec}, which lib/client.js never requires`);
+          		}
+          	}
+
+          	// 4. Published .d.ts files must not import the bare "cordis" specifier.
+          	const walkDts = (d) => readdirSync(d, { withFileTypes: true }).flatMap((e) => {
+          		const full = join(d, e.name);
+          		return e.isDirectory() ? walkDts(full) : (e.name.endsWith(".d.ts") ? [full] : []);
+          	});
+          	for (const file of walkDts(join(pkgRoot, "lib"))) {
+          		const source = readFileSync(file, "utf8");
+          		const bareCordis = /(?:from|import)\s*\(?\s*["\x27]cordis(?:\/[^"\x27]*)?["\x27]/g;
+          		if (bareCordis.test(source)) {
+          			throw new Error(`${file.slice(pkgRoot.length + 1)} imports the bare "cordis" specifier`);
+          		}
+          	}
+
+          	console.log(`tarball OK: ${tgz} (${entries.size} entries, main=${manifest.main}, client requires=[${[...requires].join(", ")}])`);
+          ' "$RUNNER_TEMP/pack"
