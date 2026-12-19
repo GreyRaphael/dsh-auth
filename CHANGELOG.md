@@ -5,6 +5,16 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.2] - 2026-12-19
+
+### Changed
+
+- **统一示例 IP 占位符**：将 WebUI「允许的远程访问地址」输入框占位符、测试夹具与文档中的示例 IP 统一替换为 RFC 5737 示例地址 `203.0.113.10`（占位符端口统一为 `3080`）。
+
+### Added
+
+- **界面预览截图与 `screenshots.json`**：新增 WebUI 远程访问设置面板及浅色/深色远程单密码登录页 3 张截图、仓库根 `screenshots.json` 声明及 README「界面预览」章节，适配 `dsh-market` 详情页展示。
+
 ## [0.2.1] - 2026-12-19
 
 ### Changed
