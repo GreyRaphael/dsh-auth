@@ -39,6 +39,107 @@ export function isLoopbackRequest(headers: HeaderBag): boolean {
   return forwarded.split(',').every(isLoopbackAuthority)
 }
 
+function parseAuthority(authority: string, scheme: 'http:' | 'https:' = 'http:'): URL | undefined {
+  try {
+    return new URL(`${scheme}//${authority}`)
+  } catch {
+    return undefined
+  }
+}
+
+function canonicalAuthority(entry: string, entryUrl: URL): string {
+  const otherScheme = entryUrl.protocol === 'http:' ? 'https:' : 'http:'
+  const port = entryUrl.port !== '' ? entryUrl.port : parseAuthority(entry, otherScheme)?.port ?? ''
+  return port === '' ? entryUrl.hostname : `${entryUrl.hostname}:${port}`
+}
+
+/**
+ * Validate and normalize one remote `host` or `host:port` allowlist entry.
+ * Rejects schemes, paths, userinfo, queries, fragments, whitespace, non-canonical spellings, and loopback hosts.
+ * @param raw - Raw user-supplied authority string.
+ * @returns Canonical lowercase authority, or undefined when invalid or loopback.
+ */
+export function normalizeAllowedHost(raw: string): string | undefined {
+  const trimmed = raw.trim()
+  if (!trimmed || /[\s/@?#]/.test(trimmed)) return undefined
+  const parsed = parseAuthority(trimmed)
+  if (parsed === undefined) return undefined
+  const canonical = canonicalAuthority(trimmed, parsed)
+  if (canonical !== trimmed.toLowerCase()) return undefined
+  if (isLoopbackHostname(parsed.hostname)) return undefined
+  return canonical
+}
+
+/**
+ * Match a request `Host` header against normalized remote allowlist entries.
+ * Port-less entries match any port on that hostname; entries with a port match exactly.
+ * @param hostHeader - Verbatim HTTP `Host` header.
+ * @param allowedHosts - Canonical remote authorities managed by dsh-auth.
+ * @param protocol - Listener protocol used when normalizing default ports.
+ * @returns True when `hostHeader` matches at least one allowlist entry.
+ */
+export function matchesAllowedHost(
+  hostHeader: string | undefined,
+  allowedHosts: readonly string[],
+  protocol: 'http:' | 'https:' = 'http:',
+): boolean {
+  if (!hostHeader || allowedHosts.length === 0) return false
+  const hostUrl = parseAuthority(hostHeader, protocol)
+  if (hostUrl === undefined) return false
+  return allowedHosts.some((entry) => {
+    const entryUrl = parseAuthority(entry, protocol)
+    if (entryUrl === undefined) return false
+    return canonicalAuthority(entry, entryUrl) === entryUrl.hostname
+      ? entryUrl.hostname === hostUrl.hostname
+      : entryUrl.host === hostUrl.host
+  })
+}
+
+/**
+ * Verify that an HTTP(S) `Origin` header matches `host` under the Origin's own scheme.
+ * Parsing `Host` under `Origin`'s scheme supports HTTPS reverse proxies forwarding to plain HTTP.
+ * @param origin - Verbatim `Origin` header value.
+ * @param host - Verbatim `Host` header value.
+ * @returns True only for same-authority `http:` / `https:` origins.
+ */
+export function isSameAuthorityOrigin(origin: string, host: string): boolean {
+  let originUrl: URL
+  try {
+    originUrl = new URL(origin)
+  } catch {
+    return false
+  }
+  const scheme = originUrl.protocol === 'https:' ? 'https:'
+    : originUrl.protocol === 'http:' ? 'http:'
+      : undefined
+  if (scheme === undefined) return false
+  const hostUrl = parseAuthority(host, scheme)
+  return hostUrl !== undefined && originUrl.host === hostUrl.host
+}
+
+/** Source-trust verdict for requests checked against dsh-auth's managed remote allowlist. */
+export type AllowedHostTrust = 'unmatched' | 'trusted' | 'forbidden'
+
+/**
+ * Evaluate whether a remote request matches `allowedHosts` and satisfies same-origin browser checks.
+ * @param headers - Request headers containing `Host`, optional `Origin`, and optional `Sec-Fetch-Site`.
+ * @param allowedHosts - Canonical remote authorities managed by dsh-auth.
+ * @param protocol - Listener protocol used when normalizing default ports.
+ * @returns `'unmatched'` to defer to DSH, `'forbidden'` on cross-site/origin mismatch, or `'trusted'`.
+ */
+export function evaluateAllowedHostTrust(
+  headers: HeaderBag,
+  allowedHosts: readonly string[],
+  protocol: 'http:' | 'https:' = 'http:',
+): AllowedHostTrust {
+  const host = getHeader(headers, 'host')
+  if (!matchesAllowedHost(host, allowedHosts, protocol)) return 'unmatched'
+  if (getHeader(headers, 'sec-fetch-site')?.toLowerCase() === 'cross-site') return 'forbidden'
+  const origin = getHeader(headers, 'origin')
+  if (origin !== undefined && !isSameAuthorityOrigin(origin, host!)) return 'forbidden'
+  return 'trusted'
+}
+
 /**
  * Return the display host label preferring the first `X-Forwarded-Host` entry.
  * @param headers - Request header collection.

@@ -3,7 +3,14 @@ import z from '@deepseek-ai/schemastery'
 import './host-types.ts'
 import { renderUnconfiguredPage } from './login-page.ts'
 import { RemotePeerPool } from './peer-pool.ts'
-import { hostLabel, isHtmlNavigation, isLoopbackRequest, RateLimiter, sanitizeNext } from './request-scope.ts'
+import {
+  evaluateAllowedHostTrust,
+  hostLabel,
+  isHtmlNavigation,
+  isLoopbackRequest,
+  RateLimiter,
+  sanitizeNext,
+} from './request-scope.ts'
 import {
   buildAuthRoutes,
   hasValidRemoteSession,
@@ -92,6 +99,20 @@ export function apply(ctx: Context, config: Config = {}): void {
     return () => dispose()
   }, 'dsh-auth: authentication provider')
 
+  // Prepend authorization for dsh-auth's WebUI-managed remote allowlist so changes take effect without restarting.
+  ctx.on('webserver/authorize', (request, policy) => {
+    if (isLoopbackRequest(request.headers)) return undefined
+    const trust = evaluateAllowedHostTrust(request.headers, state.allowedHosts, ctx.webServer.protocol)
+    if (trust === 'unmatched') return undefined
+    if (trust === 'forbidden') return { kind: 'deny', status: 403 }
+    if (policy === 'anonymous') return { kind: 'allow' }
+    if (!hasValidRemoteSession(state, resolved.cookieName, request.headers)) {
+      return { kind: 'deny', status: 401 }
+    }
+    const peer = peerPool.current()
+    return peer === undefined ? { kind: 'deny', status: 503 } : { kind: 'allow', peer }
+  }, { prepend: true })
+
   // Gate non-loopback HTTP requests independently of any stale native DSH cookie.
   ctx.on('webserver/request', async (req, res, next) => {
     if (req.socket.destroyed || res.destroyed) return
@@ -104,15 +125,22 @@ export function apply(ctx: Context, config: Config = {}): void {
       await next()
       return
     }
-    const admission = ctx.connection.admit({
-      headers: req.headers,
-      method: req.method,
-      url: url.href,
-      socket: req.socket,
-    })
-    if ('rejection' in admission && admission.rejection === 403) {
+    const trust = evaluateAllowedHostTrust(req.headers, state.allowedHosts, ctx.webServer.protocol)
+    if (trust === 'forbidden') {
       await next()
       return
+    }
+    if (trust === 'unmatched') {
+      const admission = ctx.connection.admit({
+        headers: req.headers,
+        method: req.method,
+        url: url.href,
+        socket: req.socket,
+      })
+      if ('rejection' in admission && admission.rejection === 403) {
+        await next()
+        return
+      }
     }
     if (hasValidRemoteSession(state, resolved.cookieName, req.headers)) {
       await next()

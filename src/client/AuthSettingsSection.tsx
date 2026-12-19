@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useRef, useState, type CSSProperties, type FormEvent, type ReactElement } from 'react'
+import { useCallback, useEffect, useState, type CSSProperties, type FormEvent, type ReactElement } from 'react'
 import { formatMessage, type AuthLocaleKey } from './locales.ts'
 
 interface AuthStatusResponse {
   readonly configured: boolean
+  readonly allowedHosts: readonly string[]
   readonly updatedAt: string | null
   readonly allowsRemoteAuthorities: boolean
   readonly isLoopback: boolean
@@ -14,6 +15,8 @@ interface AuthMutationResponse {
   readonly ok: boolean
   readonly error?: string
   readonly missing?: readonly string[]
+  readonly invalid?: readonly string[]
+  readonly allowedHosts?: readonly string[]
   readonly updatedAt?: string
   readonly reloginRequired?: boolean
 }
@@ -23,12 +26,6 @@ export interface AuthSettingsSectionProps {
   readonly t: (key: AuthLocaleKey) => string
   readonly close?: () => void
 }
-
-const TRUSTED_HOSTS_SNIPPET = `- id: connection
-  name: "@deepseek-ai/dsh-client-connection"
-  inject: [ webStartup ]
-  config:
-    trustedHosts: !!js "['<remote_ip>:3080', ...ctx.webStartup.trustedHosts]"`
 
 const styles = {
   root: {
@@ -110,16 +107,34 @@ const styles = {
     flexDirection: 'column',
     gap: 8,
   }),
-  pre: {
+  hostList: {
+    display: 'flex',
+    flexDirection: 'column',
+    gap: 8,
     margin: 0,
-    padding: 10,
+    padding: 0,
+    listStyle: 'none',
+  } satisfies CSSProperties,
+  hostItem: {
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 12,
+    padding: '8px 10px',
     borderRadius: 'var(--dsw-radius-sm, 8px)',
     border: '1px solid var(--dsw-alias-border-l2)',
-    background: 'var(--dsw-alias-bg-layer-1, rgba(127, 127, 127, 0.08))',
-    fontSize: 12,
+    background: 'var(--dsw-alias-bg-layer-1, rgba(127, 127, 127, 0.06))',
+  } satisfies CSSProperties,
+  hostCode: {
+    fontSize: 13,
     fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
-    overflowX: 'auto',
-    whiteSpace: 'pre',
+    wordBreak: 'break-all',
+  } satisfies CSSProperties,
+  addHostRow: {
+    display: 'flex',
+    gap: 8,
+    alignItems: 'center',
+    flexWrap: 'wrap',
   } satisfies CSSProperties,
   field: {
     display: 'flex',
@@ -190,6 +205,7 @@ function mapApiError(payload: AuthMutationResponse, minLength: number, t: AuthSe
   if (payload.error === 'weak_password' && payload.missing && payload.missing.length > 0) {
     return payload.missing.map(rule => mapMissingRule(rule, minLength, t)).join(' ')
   }
+  if (payload.error === 'invalid_host') return t('errInvalidHost')
   if (payload.error === 'invalid_current_password') return t('errInvalidCurrent')
   if (payload.error === 'loopback_required') return t('errLoopbackRequired')
   return t('errGeneric')
@@ -216,12 +232,7 @@ export function AuthSettingsSection({ t }: AuthSettingsSectionProps): ReactEleme
   const [error, setError] = useState<string | undefined>(undefined)
   const [notice, setNotice] = useState<string | undefined>(undefined)
   const [confirmingClear, setConfirmingClear] = useState(false)
-  const [copied, setCopied] = useState(false)
-  const copyTimerRef = useRef<number | undefined>(undefined)
-
-  useEffect(() => () => {
-    if (copyTimerRef.current !== undefined) window.clearTimeout(copyTimerRef.current)
-  }, [])
+  const [hostDraft, setHostDraft] = useState('')
 
   const loadStatus = useCallback(async (): Promise<void> => {
     setLoadFailed(false)
@@ -340,16 +351,42 @@ export function AuthSettingsSection({ t }: AuthSettingsSectionProps): ReactEleme
     }
   }, [t])
 
-  const onCopySnippet = useCallback(async (): Promise<void> => {
+  const saveAllowedHosts = useCallback(async (nextHosts: readonly string[], clearDraft: boolean): Promise<void> => {
+    setBusy(true)
+    setError(undefined)
+    setNotice(undefined)
     try {
-      await navigator.clipboard.writeText(TRUSTED_HOSTS_SNIPPET)
-      setCopied(true)
-      if (copyTimerRef.current !== undefined) window.clearTimeout(copyTimerRef.current)
-      copyTimerRef.current = window.setTimeout(() => setCopied(false), 1800)
+      const { ok, data } = await requestJson<AuthMutationResponse>('/auth/api/hosts', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ hosts: nextHosts }),
+      })
+      if (!ok || !data.ok) {
+        setError(mapApiError(data, status?.minPasswordLength ?? 8, t))
+        return
+      }
+      if (clearDraft) setHostDraft('')
+      setNotice(t('okHostsSaved'))
+      await loadStatus()
     } catch {
-      setCopied(false)
+      setError(t('errGeneric'))
+    } finally {
+      setBusy(false)
     }
-  }, [])
+  }, [loadStatus, status, t])
+
+  const onAddHost = useCallback((event: FormEvent<HTMLFormElement>): void => {
+    event.preventDefault()
+    if (!status) return
+    const trimmed = hostDraft.trim()
+    if (!trimmed) return
+    void saveAllowedHosts([...status.allowedHosts, trimmed], true)
+  }, [hostDraft, saveAllowedHosts, status])
+
+  const onRemoveHost = useCallback((target: string): void => {
+    if (!status) return
+    void saveAllowedHosts(status.allowedHosts.filter(entry => entry !== target), false)
+  }, [saveAllowedHosts, status])
 
   if (loadFailed) {
     return (
@@ -397,21 +434,57 @@ export function AuthSettingsSection({ t }: AuthSettingsSectionProps): ReactEleme
         </dl>
       </section>
 
-      {!status.allowsRemoteAuthorities ? (
-        <section style={styles.notice('warn')}>
-          <strong>{t('trustedHostsTitle')}</strong>
-          <span>{t('trustedHostsBody')}</span>
-          <pre style={styles.pre}>{TRUSTED_HOSTS_SNIPPET}</pre>
-          <div>
-            <button type="button" style={styles.button('secondary', false)} onClick={() => void onCopySnippet()}>
-              {copied ? t('copied') : t('copySnippet')}
-            </button>
-          </div>
-        </section>
-      ) : null}
-
       {error ? <div style={styles.notice('error')} role="alert">{error}</div> : null}
       {notice ? <div style={styles.notice('ok')} role="status">{notice}</div> : null}
+
+      <section style={styles.card}>
+        <h3 style={styles.sectionTitle}>{t('hostsTitle')}</h3>
+        <p style={styles.hint}>{t('hostsDescription')}</p>
+        {status.allowedHosts.length === 0 ? (
+          <div style={status.allowsRemoteAuthorities ? styles.hint : styles.notice('warn')}>
+            {status.allowsRemoteAuthorities ? t('hostsExternalNote') : t('hostsEmpty')}
+          </div>
+        ) : (
+          <ul style={styles.hostList}>
+            {status.allowedHosts.map(entry => (
+              <li key={entry} style={styles.hostItem}>
+                <code style={styles.hostCode}>{entry}</code>
+                {status.isLoopback ? (
+                  <button
+                    type="button"
+                    style={styles.button('secondary', busy)}
+                    disabled={busy}
+                    onClick={() => onRemoveHost(entry)}
+                  >
+                    {t('hostsRemove')}
+                  </button>
+                ) : null}
+              </li>
+            ))}
+          </ul>
+        )}
+        {status.allowedHosts.length > 0 && status.allowsRemoteAuthorities ? (
+          <p style={styles.hint}>{t('hostsExternalNote')}</p>
+        ) : null}
+        {status.isLoopback ? (
+          <form onSubmit={onAddHost} style={styles.addHostRow}>
+            <input
+              type="text"
+              value={hostDraft}
+              onChange={(event) => setHostDraft(event.target.value)}
+              placeholder={t('hostsPlaceholder')}
+              style={{ ...styles.input, flex: 1, minWidth: 220 }}
+              disabled={busy}
+              aria-label={t('hostsTitle')}
+            />
+            <button type="submit" style={styles.button('primary', busy || !hostDraft.trim())} disabled={busy || !hostDraft.trim()}>
+              {t('hostsAdd')}
+            </button>
+          </form>
+        ) : (
+          <p style={styles.hint}>{t('hostsLoopbackHint')}</p>
+        )}
+      </section>
 
       <section style={styles.card}>
         <h3 style={styles.sectionTitle}>

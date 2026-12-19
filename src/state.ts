@@ -4,6 +4,7 @@ import { chmod, mkdir, rename, rm, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { DUMMY_HASH, hashPassword, validatePassword, verifyPassword, type PasswordRule } from './crypto.ts'
+import { normalizeAllowedHost } from './request-scope.ts'
 import { signSessionToken, verifySessionToken } from './session.ts'
 
 const STATE_VERSION = 1
@@ -14,14 +15,21 @@ export interface PersistedAuthState {
   readonly version: typeof STATE_VERSION
   readonly passwordHash: string | null
   readonly sessionSecret: string
+  readonly allowedHosts: readonly string[]
   readonly updatedAt: string | null
 }
 
 /** Public status fields derived from the active state without leaking secrets. */
 export interface AuthStateSummary {
   readonly configured: boolean
+  readonly allowedHosts: readonly string[]
   readonly updatedAt: string | null
 }
+
+/** Outcome of updating the managed remote allowlist. */
+export type SetAllowedHostsResult =
+  | { readonly ok: true; readonly allowedHosts: readonly string[]; readonly removedAny: boolean }
+  | { readonly ok: false; readonly invalid: readonly string[] }
 
 /** Outcome of attempting to set or replace the remote access password. */
 export type SetPasswordResult =
@@ -46,8 +54,33 @@ function createInitialState(): PersistedAuthState {
     version: STATE_VERSION,
     passwordHash: null,
     sessionSecret: generateSecret(),
+    allowedHosts: [],
     updatedAt: null,
   }
+}
+
+function validateAllowedHostList(input: readonly unknown[]): SetAllowedHostsResult {
+  const unique: string[] = []
+  const seen = new Set<string>()
+  const invalid: string[] = []
+  for (const item of input) {
+    if (typeof item !== 'string') {
+      invalid.push(String(item))
+      continue
+    }
+    const normalized = normalizeAllowedHost(item)
+    if (normalized === undefined) {
+      invalid.push(item)
+      continue
+    }
+    if (!seen.has(normalized)) {
+      seen.add(normalized)
+      unique.push(normalized)
+    }
+  }
+  return invalid.length === 0
+    ? { ok: true, allowedHosts: unique, removedAny: false }
+    : { ok: false, invalid }
 }
 
 function parsePersistedState(raw: string, path: string): PersistedAuthState {
@@ -73,11 +106,23 @@ function parsePersistedState(raw: string, path: string): PersistedAuthState {
   if (record.updatedAt !== null && typeof record.updatedAt !== 'string') {
     throw new Error(`dsh-auth: invalid updatedAt in ${path}`)
   }
+  let allowedHosts: readonly string[] = []
+  if (record.allowedHosts !== undefined) {
+    if (!Array.isArray(record.allowedHosts)) {
+      throw new Error(`dsh-auth: invalid allowedHosts in ${path}`)
+    }
+    const checked = validateAllowedHostList(record.allowedHosts)
+    if (!checked.ok) {
+      throw new Error(`dsh-auth: invalid allowedHosts entries in ${path}: ${checked.invalid.join(', ')}`)
+    }
+    allowedHosts = checked.allowedHosts
+  }
   // Older state files may include `passwordVersion`; ignore it because secret rotation already revokes sessions.
   return {
     version: STATE_VERSION,
     passwordHash: record.passwordHash,
     sessionSecret: record.sessionSecret,
+    allowedHosts,
     updatedAt: record.updatedAt,
   }
 }
@@ -125,10 +170,16 @@ export class AuthStateStore {
     return this.state.passwordHash !== null
   }
 
+  /** Normalized remote authorities allowed to reach this instance through dsh-auth. */
+  get allowedHosts(): readonly string[] {
+    return this.state.allowedHosts
+  }
+
   /** Read public status without exposing secrets or hashes. */
   status(): AuthStateSummary {
     return {
       configured: this.state.passwordHash !== null,
+      allowedHosts: [...this.state.allowedHosts],
       updatedAt: this.state.updatedAt,
     }
   }
@@ -176,24 +227,46 @@ export class AuthStateStore {
     if (!check.ok) return check
     const passwordHash = await hashPassword(password)
     const updatedAt = new Date().toISOString()
-    await this.commit(() => ({
+    await this.commit((current) => ({
       version: STATE_VERSION,
       passwordHash,
       sessionSecret: generateSecret(),
+      allowedHosts: current.allowedHosts,
       updatedAt,
     }))
     return { ok: true, updatedAt }
   }
 
-  /** Clear the configured password, disable remote access, and invalidate all sessions. */
+  /** Clear the configured password, disable remote access, and invalidate all sessions while keeping allowedHosts. */
   async clearPassword(): Promise<void> {
     const updatedAt = new Date().toISOString()
-    await this.commit(() => ({
+    await this.commit((current) => ({
       version: STATE_VERSION,
       passwordHash: null,
       sessionSecret: generateSecret(),
+      allowedHosts: current.allowedHosts,
       updatedAt,
     }))
+  }
+
+  /**
+   * Validate, deduplicate, and persist the remote host allowlist without rotating passwords or sessions.
+   * @param hosts - Candidate remote `host` or `host:port` entries.
+   * @returns Normalized list and whether any prior entry was removed, or invalid entries.
+   */
+  async setAllowedHosts(hosts: readonly unknown[]): Promise<SetAllowedHostsResult> {
+    const checked = validateAllowedHostList(hosts)
+    if (!checked.ok) return checked
+    let removedAny = false
+    await this.commit((current) => {
+      const nextSet = new Set(checked.allowedHosts)
+      removedAny = current.allowedHosts.some(entry => !nextSet.has(entry))
+      return {
+        ...current,
+        allowedHosts: checked.allowedHosts,
+      }
+    })
+    return { ok: true, allowedHosts: checked.allowedHosts, removedAny }
   }
 
   /** Rotate the session secret so every issued cookie stops validating immediately. */

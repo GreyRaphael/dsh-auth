@@ -37,6 +37,24 @@ export interface WebRoute {
   handler(req: IncomingMessage, res: ServerResponse, peer?: PeerScope): void | Promise<void>
 }
 
+/** Route authentication policy passed to `webserver/authorize`. */
+export type WebAuthPolicy = 'anonymous' | 'required' | 'deny'
+
+/** Request facts supplied to `webserver/authorize`. */
+export interface WebAuthRequest {
+  readonly headers: HeaderBag
+  readonly method?: string | undefined
+  readonly url: URL
+  readonly transport: 'http' | 'upgrade'
+  readonly signal?: AbortSignal | undefined
+  readonly socket?: { readonly destroyed: boolean } | undefined
+}
+
+/** Authorization decision returned synchronously from `webserver/authorize`. */
+export type WebAdmission =
+  | { readonly kind: 'allow'; readonly peer?: PeerScope }
+  | { readonly kind: 'deny'; readonly status: 401 | 403 | 503 }
+
 /** Minimal DSH 0.3 `webServer` service interface consumed by dsh-auth. */
 export interface WebServerLike {
   readonly protocol: 'http:' | 'https:'
@@ -63,6 +81,10 @@ declare module '@deepseek-ai/cordis' {
   }
 
   interface Events {
+    'webserver/authorize'(
+      request: WebAuthRequest,
+      policy: WebAuthPolicy,
+    ): WebAdmission | undefined
     'webserver/request'(
       request: IncomingMessage,
       response: ServerResponse,

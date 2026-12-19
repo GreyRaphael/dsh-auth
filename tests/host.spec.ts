@@ -6,9 +6,9 @@ import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import { afterEach, describe, expect, it } from 'vitest'
 import * as dshAuth from '../src/index.ts'
-import type { AuthenticationProvider, PeerScope, WebRoute } from '../src/host-types.ts'
+import type { AuthenticationProvider, PeerScope, WebAdmission, WebAuthPolicy, WebRoute } from '../src/host-types.ts'
 import { isLoopbackRequest } from '../src/request-scope.ts'
-import { parseCookie } from '../src/session.ts'
+import { getHeader, parseCookie, type HeaderBag } from '../src/session.ts'
 
 interface TestHarness {
   readonly port: number
@@ -42,19 +42,19 @@ async function startHarness(options: {
   const createdPeers: PeerScope[] = []
   const nativePeer = makePeer('native-owner')
 
-  const isTrustedHost = (headers: IncomingMessage['headers']): boolean => {
+  const isTrustedHost = (headers: HeaderBag): boolean => {
     if (isLoopbackRequest(headers)) return true
-    const host = typeof headers.host === 'string' ? headers.host.toLowerCase() : ''
+    const host = (getHeader(headers, 'host') ?? '').toLowerCase()
     return trustedHosts.includes(host)
   }
 
-  const authenticate = (headers: IncomingMessage['headers']): PeerScope | undefined => {
+  const authenticate = (headers: HeaderBag): PeerScope | undefined => {
     for (const provider of providers) {
       const peer = provider.authenticate({ headers })
       if (peer && !peer.signal.aborted) return peer
     }
     // Simulate DSH native local cookie when the test sends `x-native-cookie: 1`.
-    if (headers['x-native-cookie'] === '1') return nativePeer
+    if (getHeader(headers, 'x-native-cookie') === '1') return nativePeer
     return undefined
   }
 
@@ -91,6 +91,20 @@ async function startHarness(options: {
   ctx.provide('connection', connection)
   ctx.provide('connection.authentication', authRegistry)
 
+  // Register DSH's fallback authorize listener AFTER dsh-auth attaches (simulating connection loaded before dsh-auth via prepend).
+  const authorizeRequest = (headers: IncomingMessage['headers'], url: URL, transport: 'http' | 'upgrade', policy: WebAuthPolicy): WebAdmission => {
+    const decided = ctx.bail(webServer, 'webserver/authorize', { headers, url, transport }, policy)
+    if (decided !== undefined) return decided
+    return policy === 'anonymous' ? { kind: 'allow' } : { kind: 'deny', status: 503 }
+  }
+
+  ctx.on('webserver/authorize', (request, policy) => {
+    if (!isTrustedHost(request.headers)) return { kind: 'deny', status: 403 }
+    if (policy === 'anonymous') return { kind: 'allow' }
+    const peer = authenticate(request.headers)
+    return peer ? { kind: 'allow', peer } : { kind: 'deny', status: 401 }
+  })
+
   const fiber = ctx.plugin(dshAuth, {
     stateFile: options.stateFile,
     rateLimitMaxFailures: options.rateLimitMaxFailures ?? 3,
@@ -101,34 +115,19 @@ async function startHarness(options: {
   const dispatchRoute = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     const url = new URL(req.url ?? '/', 'http://dsh.invalid')
     const route = routes.get(url.pathname)
+    const policy: WebAuthPolicy = route?.auth ?? 'required'
+    const admission = authorizeRequest(req.headers, url, 'http', policy)
+    if (admission.kind === 'deny') {
+      res.writeHead(admission.status)
+      res.end(admission.status === 403 ? 'forbidden' : 'unauthorized')
+      return
+    }
     if (!route) {
-      if (!isTrustedHost(req.headers)) {
-        res.writeHead(403)
-        res.end('forbidden')
-        return
-      }
-      const peer = authenticate(req.headers)
-      if (!peer) {
-        res.writeHead(401)
-        res.end('unauthorized')
-        return
-      }
       res.writeHead(200, { 'content-type': 'text/plain' })
-      res.end(`ok:${peer.id}:${url.pathname}`)
+      res.end(`ok:${admission.peer?.id ?? 'anon'}:${url.pathname}`)
       return
     }
-    if (!isTrustedHost(req.headers)) {
-      res.writeHead(403)
-      res.end('forbidden')
-      return
-    }
-    const peer = route.auth === 'anonymous' ? undefined : authenticate(req.headers)
-    if (route.auth !== 'anonymous' && !peer) {
-      res.writeHead(401)
-      res.end('unauthorized')
-      return
-    }
-    await route.handler(req, res, peer)
+    await route.handler(req, res, admission.peer)
   }
 
   const server = createServer((req, res) => {
@@ -140,17 +139,17 @@ async function startHarness(options: {
   })
 
   server.on('upgrade', (req, socket, head) => {
-    if (!isTrustedHost(req.headers)) {
-      socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 9\r\n\r\nforbidden')
+    const url = new URL(req.url ?? '/', 'http://dsh.invalid')
+    const admission = authorizeRequest(req.headers, url, 'upgrade', 'required')
+    if (admission.kind === 'deny') {
+      const reason = admission.status === 403 ? '403 Forbidden' : '401 Unauthorized'
+      const body = admission.status === 403 ? 'forbidden' : 'unauthorized'
+      socket.end(`HTTP/1.1 ${reason}\r\nConnection: close\r\nContent-Length: ${body.length}\r\n\r\n${body}`)
       return
     }
-    const peer = authenticate(req.headers)
-    if (!peer) {
-      socket.end('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\nContent-Length: 12\r\n\r\nunauthorized')
-      return
-    }
+    const peer = admission.peer
     void ctx.waterfall(webServer, 'webserver/upgrade', req, socket, head, peer, async () => {
-      socket.end(`HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nX-Peer: ${peer.id}\r\n\r\n`)
+      socket.end(`HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nX-Peer: ${peer?.id ?? ''}\r\n\r\n`)
     })
   })
 
@@ -443,6 +442,91 @@ describe('dsh-auth host integration', () => {
 
       const staleCheck = await send(h.port, { path: '/', headers: { host: remoteHost, cookie: cookieHeader } })
       expect(staleCheck.status).toBe(302)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('authorizes WebUI-managed allowedHosts live without cordis.patch.yml trustedHosts', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'dsh-auth-hosts-'))
+    const stateFile = join(dir, 'state.json')
+    try {
+      const h = await startHarness({ stateFile, trustedHosts: [] })
+      const localHost = `127.0.0.1:${h.port}`
+      const remoteHost = '81.70.96.146:3081'
+
+      // Initially blocked because neither connection.trustedHosts nor allowedHosts permits it.
+      const blocked = await send(h.port, { path: '/', headers: { host: remoteHost, accept: 'text/html' } })
+      expect(blocked.status).toBe(403)
+
+      // Add remote host from localhost -> takes effect immediately with zero restart.
+      const addBad = await send(h.port, {
+        method: 'POST',
+        path: '/auth/api/hosts',
+        headers: { host: localHost, 'content-type': 'application/json', 'x-native-cookie': '1' },
+        body: JSON.stringify({ hosts: ['http://81.70.96.146:3081'] }),
+      })
+      expect(addBad.status).toBe(400)
+
+      const addOk = await send(h.port, {
+        method: 'POST',
+        path: '/auth/api/hosts',
+        headers: { host: localHost, 'content-type': 'application/json', 'x-native-cookie': '1' },
+        body: JSON.stringify({ hosts: [remoteHost] }),
+      })
+      expect(addOk.status).toBe(200)
+      expect(JSON.parse(addOk.body).allowedHosts).toEqual([remoteHost])
+
+      const uncfg = await send(h.port, { path: '/', headers: { host: remoteHost, accept: 'text/html' } })
+      expect(uncfg.status).toBe(503)
+
+      // Set password locally, sign in remotely with same-origin Origin, test HTTP + WS + remote edit refusal.
+      await send(h.port, {
+        method: 'POST',
+        path: '/auth/api/password',
+        headers: { host: localHost, 'content-type': 'application/json', 'x-native-cookie': '1' },
+        body: JSON.stringify({ password: 'Pass1234' }),
+      })
+      const badOrigin = await send(h.port, {
+        method: 'POST',
+        path: '/auth/login',
+        headers: { host: remoteHost, origin: 'null', 'content-type': 'application/x-www-form-urlencoded' },
+        body: 'password=Pass1234&next=%2F',
+      })
+      expect(badOrigin.status).toBe(403)
+
+      const login = await send(h.port, {
+        method: 'POST',
+        path: '/auth/login',
+        headers: { host: remoteHost, origin: `http://${remoteHost}`, 'content-type': 'application/x-www-form-urlencoded' },
+        body: 'password=Pass1234&next=%2F',
+      })
+      expect(login.status).toBe(302)
+      const cookieVal = parseCookie(String(login.headers['set-cookie']).split(';')[0], 'dsh_auth')
+      const cookieHeader = `dsh_auth=${cookieVal}`
+
+      expect((await send(h.port, { path: '/', headers: { host: remoteHost, cookie: cookieHeader } })).status).toBe(200)
+      expect(await sendUpgrade(h.port, { host: remoteHost, cookie: cookieHeader })).toBe('HTTP/1.1 101 x-peer=remote-1')
+      const activePeer = h.createdPeers[0]!
+
+      const remoteEdit = await send(h.port, {
+        method: 'POST',
+        path: '/auth/api/hosts',
+        headers: { host: remoteHost, cookie: cookieHeader, 'content-type': 'application/json' },
+        body: JSON.stringify({ hosts: [] }),
+      })
+      expect(remoteEdit.status).toBe(403)
+
+      // Removing host revokes active peer and blocks immediately.
+      const removed = await send(h.port, {
+        method: 'POST',
+        path: '/auth/api/hosts',
+        headers: { host: localHost, 'content-type': 'application/json', 'x-native-cookie': '1' },
+        body: JSON.stringify({ hosts: [] }),
+      })
+      expect(removed.status).toBe(200)
+      expect(activePeer.signal.aborted).toBe(true)
+      expect((await send(h.port, { path: '/', headers: { host: remoteHost, cookie: cookieHeader } })).status).toBe(403)
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }

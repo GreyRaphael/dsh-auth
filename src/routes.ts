@@ -24,6 +24,8 @@ export const STATUS_PATH = '/auth/api/status'
 export const PASSWORD_PATH = '/auth/api/password'
 /** Authenticated endpoint revoking every active remote session. */
 export const REVOKE_SESSIONS_PATH = '/auth/api/sessions/revoke'
+/** Authenticated loopback-only endpoint managing allowed remote authorities. */
+export const HOSTS_PATH = '/auth/api/hosts'
 
 const MAX_FORM_BODY_BYTES = 4 * 1024
 const MAX_JSON_BODY_BYTES = 4 * 1024
@@ -246,6 +248,7 @@ function createStatusRoute(deps: AuthRoutesDeps): WebRoute {
       const summary = deps.state.status()
       sendJson(res, 200, {
         configured: summary.configured,
+        allowedHosts: summary.allowedHosts,
         updatedAt: summary.updatedAt,
         allowsRemoteAuthorities: deps.connection.allowsRemoteAuthorities,
         isLoopback: isLoopbackRequest(req.headers),
@@ -334,6 +337,44 @@ function createRevokeSessionsRoute(deps: AuthRoutesDeps): WebRoute {
   }
 }
 
+function createHostsRoute(deps: AuthRoutesDeps): WebRoute {
+  return {
+    kind: 'exact',
+    path: HOSTS_PATH,
+    auth: 'required',
+    async handler(req, res) {
+      if (req.method !== 'POST') {
+        res.writeHead(405, { allow: 'POST', 'cache-control': 'no-store' })
+        res.end('method not allowed')
+        return
+      }
+      if (!isLoopbackRequest(req.headers)) {
+        sendJson(res, 403, { ok: false, error: 'loopback_required' })
+        return
+      }
+      let body: Record<string, unknown>
+      try {
+        body = await readJsonObject(req)
+      } catch (error) {
+        const status = error instanceof BodyError ? error.status : 400
+        sendJson(res, status, { ok: false, error: 'invalid_request' })
+        return
+      }
+      if (!Array.isArray(body.hosts)) {
+        sendJson(res, 400, { ok: false, error: 'invalid_request' })
+        return
+      }
+      const result = await deps.state.setAllowedHosts(body.hosts)
+      if (!result.ok) {
+        sendJson(res, 400, { ok: false, error: 'invalid_host', invalid: result.invalid })
+        return
+      }
+      if (result.removedAny) await deps.peerPool.revokeAll()
+      sendJson(res, 200, { ok: true, allowedHosts: result.allowedHosts })
+    },
+  }
+}
+
 /**
  * Build all HTTP routes owned by dsh-auth.
  * @param deps - Shared route dependencies.
@@ -346,5 +387,6 @@ export function buildAuthRoutes(deps: AuthRoutesDeps): readonly WebRoute[] {
     createStatusRoute(deps),
     createPasswordRoute(deps),
     createRevokeSessionsRoute(deps),
+    createHostsRoute(deps),
   ]
 }

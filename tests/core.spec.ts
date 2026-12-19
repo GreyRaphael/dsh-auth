@@ -4,7 +4,16 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { hashPassword, validatePassword, verifyPassword } from '../src/crypto.ts'
-import { isHtmlNavigation, isLoopbackHostname, isLoopbackRequest, RateLimiter, sanitizeNext } from '../src/request-scope.ts'
+import {
+  evaluateAllowedHostTrust,
+  isHtmlNavigation,
+  isLoopbackHostname,
+  isLoopbackRequest,
+  matchesAllowedHost,
+  normalizeAllowedHost,
+  RateLimiter,
+  sanitizeNext,
+} from '../src/request-scope.ts'
 import { buildClearCookie, buildSessionCookie, parseCookie, shouldUseSecureCookie, signSessionToken, verifySessionToken } from '../src/session.ts'
 import { AuthStateStore } from '../src/state.ts'
 
@@ -138,6 +147,32 @@ describe('AuthStateStore persistence and revocation', () => {
     expect(loaded.verifySession(legacyToken)).toBe(true)
   })
 
+  it('persists allowedHosts with deduplication and keeps them when clearing password', async () => {
+    const file = makeTempStateFile()
+    const store = new AuthStateStore(file)
+    expect(store.allowedHosts).toEqual([])
+    expect(await store.setAllowedHosts(['http://bad.example'])).toEqual({
+      ok: false,
+      invalid: ['http://bad.example'],
+    })
+    expect(await store.setAllowedHosts(['81.70.96.146:3081', 'DSH.Example.COM', 'dsh.example.com'])).toEqual({
+      ok: true,
+      allowedHosts: ['81.70.96.146:3081', 'dsh.example.com'],
+      removedAny: false,
+    })
+    const reloaded = new AuthStateStore(file)
+    expect(reloaded.allowedHosts).toEqual(['81.70.96.146:3081', 'dsh.example.com'])
+    expect(await reloaded.setPassword('Pass1234', 8)).toMatchObject({ ok: true })
+    expect(reloaded.allowedHosts).toEqual(['81.70.96.146:3081', 'dsh.example.com'])
+    await reloaded.clearPassword()
+    expect(reloaded.allowedHosts).toEqual(['81.70.96.146:3081', 'dsh.example.com'])
+    expect(await reloaded.setAllowedHosts(['dsh.example.com'])).toEqual({
+      ok: true,
+      allowedHosts: ['dsh.example.com'],
+      removedAny: true,
+    })
+  })
+
   it('throws loudly when the state file is corrupt', () => {
     const file = makeTempStateFile()
     const dir = join(file, '..')
@@ -163,6 +198,32 @@ describe('request scoping and rate limiting', () => {
     expect(isLoopbackRequest({ host: '127.0.0.1:3080', 'x-forwarded-host': '81.70.96.146:3080' })).toBe(false)
     expect(isLoopbackRequest({ host: '81.70.96.146:3080' })).toBe(false)
     expect(isLoopbackRequest({})).toBe(false)
+  })
+
+  it('validates and evaluates managed allowedHosts with cross-scheme Origin checks', () => {
+    expect(normalizeAllowedHost('81.70.96.146:3081')).toBe('81.70.96.146:3081')
+    expect(normalizeAllowedHost('81.70.96.146')).toBe('81.70.96.146')
+    expect(normalizeAllowedHost('DSH.Example.COM')).toBe('dsh.example.com')
+    expect(normalizeAllowedHost('[::1]:3081')).toBeUndefined()
+    expect(normalizeAllowedHost('127.0.0.1:3081')).toBeUndefined()
+    expect(normalizeAllowedHost('localhost:3081')).toBeUndefined()
+    expect(normalizeAllowedHost('https://dsh.example.com')).toBeUndefined()
+    expect(normalizeAllowedHost('dsh.example.com/path')).toBeUndefined()
+    expect(normalizeAllowedHost('dsh.example.com:')).toBeUndefined()
+    expect(normalizeAllowedHost('dsh.example.com:080')).toBeUndefined()
+    expect(normalizeAllowedHost('user@dsh.example.com')).toBeUndefined()
+
+    const list = ['81.70.96.146:3081', 'dsh.example.com']
+    expect(matchesAllowedHost('81.70.96.146:3081', list)).toBe(true)
+    expect(matchesAllowedHost('81.70.96.146:3080', list)).toBe(false)
+    expect(matchesAllowedHost('dsh.example.com:443', list)).toBe(true)
+    expect(matchesAllowedHost('other.example.com', list)).toBe(false)
+
+    expect(evaluateAllowedHostTrust({ host: 'evil.example' }, list)).toBe('unmatched')
+    expect(evaluateAllowedHostTrust({ host: '81.70.96.146:3081', origin: 'null' }, list)).toBe('forbidden')
+    expect(evaluateAllowedHostTrust({ host: '81.70.96.146:3081', 'sec-fetch-site': 'cross-site' }, list)).toBe('forbidden')
+    expect(evaluateAllowedHostTrust({ host: 'dsh.example.com', origin: 'https://dsh.example.com' }, list, 'http:')).toBe('trusted')
+    expect(evaluateAllowedHostTrust({ host: '81.70.96.146:3081', origin: 'http://81.70.96.146:3081' }, list)).toBe('trusted')
   })
 
   it('sanitizes next targets and classifies html navigations', () => {
