@@ -36,7 +36,7 @@ async function startHarness(options: {
   rateLimitMaxFailures?: number
 }): Promise<TestHarness> {
   const ctx = new Context()
-  const trustedHosts = options.trustedHosts ?? ['81.70.96.146:3080']
+  const trustedHosts = options.trustedHosts ?? ['203.0.113.10:3080']
   const routes = new Map<string, WebRoute>()
   const providers = new Set<AuthenticationProvider>()
   const createdPeers: PeerScope[] = []
@@ -240,7 +240,7 @@ describe('dsh-auth host integration', () => {
     try {
       const h1 = await startHarness({ stateFile })
       const localHost = `127.0.0.1:${h1.port}`
-      const remoteHost = '81.70.96.146:3080'
+      const remoteHost = '203.0.113.10:3080'
 
       // 1. Loopback requests bypass dsh-auth and use DSH native auth.
       const localOk = await send(h1.port, {
@@ -399,7 +399,7 @@ describe('dsh-auth host integration', () => {
     try {
       const h = await startHarness({ stateFile })
       const localHost = `127.0.0.1:${h.port}`
-      const remoteHost = '81.70.96.146:3080'
+      const remoteHost = '203.0.113.10:3080'
 
       await send(h.port, {
         method: 'POST',
@@ -453,7 +453,7 @@ describe('dsh-auth host integration', () => {
     try {
       const h = await startHarness({ stateFile, trustedHosts: [] })
       const localHost = `127.0.0.1:${h.port}`
-      const remoteHost = '81.70.96.146:3081'
+      const remoteHost = '203.0.113.10:3081'
 
       // Initially blocked because neither connection.trustedHosts nor allowedHosts permits it.
       const blocked = await send(h.port, { path: '/', headers: { host: remoteHost, accept: 'text/html' } })
@@ -464,7 +464,7 @@ describe('dsh-auth host integration', () => {
         method: 'POST',
         path: '/auth/api/hosts',
         headers: { host: localHost, 'content-type': 'application/json', 'x-native-cookie': '1' },
-        body: JSON.stringify({ hosts: ['http://81.70.96.146:3081'] }),
+        body: JSON.stringify({ hosts: ['http://203.0.113.10:3081'] }),
       })
       expect(addBad.status).toBe(400)
 

@@ -157,17 +157,17 @@ describe('AuthStateStore persistence and revocation', () => {
       ok: false,
       invalid: ['http://bad.example'],
     })
-    expect(await store.setAllowedHosts(['81.70.96.146:3081', 'DSH.Example.COM', 'dsh.example.com'])).toEqual({
+    expect(await store.setAllowedHosts(['203.0.113.10:3081', 'DSH.Example.COM', 'dsh.example.com'])).toEqual({
       ok: true,
-      allowedHosts: ['81.70.96.146:3081', 'dsh.example.com'],
+      allowedHosts: ['203.0.113.10:3081', 'dsh.example.com'],
       removedAny: false,
     })
     const reloaded = new AuthStateStore(file)
-    expect(reloaded.allowedHosts).toEqual(['81.70.96.146:3081', 'dsh.example.com'])
+    expect(reloaded.allowedHosts).toEqual(['203.0.113.10:3081', 'dsh.example.com'])
     expect(await reloaded.setPassword('Pass1234', 8)).toMatchObject({ ok: true })
-    expect(reloaded.allowedHosts).toEqual(['81.70.96.146:3081', 'dsh.example.com'])
+    expect(reloaded.allowedHosts).toEqual(['203.0.113.10:3081', 'dsh.example.com'])
     await reloaded.clearPassword()
-    expect(reloaded.allowedHosts).toEqual(['81.70.96.146:3081', 'dsh.example.com'])
+    expect(reloaded.allowedHosts).toEqual(['203.0.113.10:3081', 'dsh.example.com'])
     expect(await reloaded.setAllowedHosts(['dsh.example.com'])).toEqual({
       ok: true,
       allowedHosts: ['dsh.example.com'],
@@ -193,18 +193,18 @@ describe('request scoping and rate limiting', () => {
     expect(isLoopbackHostname('127.0.0.1')).toBe(true)
     expect(isLoopbackHostname('127.255.0.5')).toBe(true)
     expect(isLoopbackHostname('[::1]')).toBe(true)
-    expect(isLoopbackHostname('81.70.96.146')).toBe(false)
+    expect(isLoopbackHostname('203.0.113.10')).toBe(false)
 
     expect(isLoopbackRequest({ host: '127.0.0.1:3080' })).toBe(true)
     expect(isLoopbackRequest({ host: 'localhost:3080' })).toBe(true)
-    expect(isLoopbackRequest({ host: '127.0.0.1:3080', 'x-forwarded-host': '81.70.96.146:3080' })).toBe(false)
-    expect(isLoopbackRequest({ host: '81.70.96.146:3080' })).toBe(false)
+    expect(isLoopbackRequest({ host: '127.0.0.1:3080', 'x-forwarded-host': '203.0.113.10:3080' })).toBe(false)
+    expect(isLoopbackRequest({ host: '203.0.113.10:3080' })).toBe(false)
     expect(isLoopbackRequest({})).toBe(false)
   })
 
   it('validates and evaluates managed allowedHosts with cross-scheme Origin checks', () => {
-    expect(normalizeAllowedHost('81.70.96.146:3081')).toBe('81.70.96.146:3081')
-    expect(normalizeAllowedHost('81.70.96.146')).toBe('81.70.96.146')
+    expect(normalizeAllowedHost('203.0.113.10:3081')).toBe('203.0.113.10:3081')
+    expect(normalizeAllowedHost('203.0.113.10')).toBe('203.0.113.10')
     expect(normalizeAllowedHost('DSH.Example.COM')).toBe('dsh.example.com')
     expect(normalizeAllowedHost('[::1]:3081')).toBeUndefined()
     expect(normalizeAllowedHost('127.0.0.1:3081')).toBeUndefined()
@@ -215,17 +215,17 @@ describe('request scoping and rate limiting', () => {
     expect(normalizeAllowedHost('dsh.example.com:080')).toBeUndefined()
     expect(normalizeAllowedHost('user@dsh.example.com')).toBeUndefined()
 
-    const list = ['81.70.96.146:3081', 'dsh.example.com']
-    expect(matchesAllowedHost('81.70.96.146:3081', list)).toBe(true)
-    expect(matchesAllowedHost('81.70.96.146:3080', list)).toBe(false)
+    const list = ['203.0.113.10:3081', 'dsh.example.com']
+    expect(matchesAllowedHost('203.0.113.10:3081', list)).toBe(true)
+    expect(matchesAllowedHost('203.0.113.10:3080', list)).toBe(false)
     expect(matchesAllowedHost('dsh.example.com:443', list)).toBe(true)
     expect(matchesAllowedHost('other.example.com', list)).toBe(false)
 
     expect(evaluateAllowedHostTrust({ host: 'evil.example' }, list)).toBe('unmatched')
-    expect(evaluateAllowedHostTrust({ host: '81.70.96.146:3081', origin: 'null' }, list)).toBe('forbidden')
-    expect(evaluateAllowedHostTrust({ host: '81.70.96.146:3081', 'sec-fetch-site': 'cross-site' }, list)).toBe('forbidden')
+    expect(evaluateAllowedHostTrust({ host: '203.0.113.10:3081', origin: 'null' }, list)).toBe('forbidden')
+    expect(evaluateAllowedHostTrust({ host: '203.0.113.10:3081', 'sec-fetch-site': 'cross-site' }, list)).toBe('forbidden')
     expect(evaluateAllowedHostTrust({ host: 'dsh.example.com', origin: 'https://dsh.example.com' }, list, 'http:')).toBe('trusted')
-    expect(evaluateAllowedHostTrust({ host: '81.70.96.146:3081', origin: 'http://81.70.96.146:3081' }, list)).toBe('trusted')
+    expect(evaluateAllowedHostTrust({ host: '203.0.113.10:3081', origin: 'http://203.0.113.10:3081' }, list)).toBe('trusted')
   })
 
   it('sanitizes next targets and classifies html navigations', () => {
