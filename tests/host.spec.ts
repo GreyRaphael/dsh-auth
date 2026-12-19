@@ -303,6 +303,13 @@ describe('dsh-auth host integration', () => {
       })
       expect(redir.status).toBe(302)
       expect(redir.headers.location).toBe('/auth/login?next=%2Fchat%3Ftab%3D1')
+      const loginPage = await send(h1.port, {
+        path: '/auth/login?next=%2F',
+        headers: { host: remoteHost, accept: 'text/html' },
+      })
+      expect(loginPage.status).toBe(200)
+      expect(loginPage.body).toContain('<meta name="referrer" content="same-origin">')
+      expect(loginPage.body).not.toContain('no-referrer')
       const apiDenied = await send(h1.port, { path: '/api/ping', headers: { host: remoteHost } })
       expect(apiDenied.status).toBe(401)
 
