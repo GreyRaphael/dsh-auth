@@ -1,0 +1,205 @@
+function escapeHtml(value: string): string {
+  return value
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#39;')
+}
+
+const SHARED_STYLES = `
+:root {
+  color-scheme: light dark;
+  --bg: #f6f7f9;
+  --card: #ffffff;
+  --text: #111827;
+  --muted: #6b7280;
+  --border: #e5e7eb;
+  --accent: #2563eb;
+  --accent-hover: #1d4ed8;
+  --danger: #dc2626;
+  --danger-bg: #fef2f2;
+  --danger-border: #fecaca;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0f1115;
+    --card: #181b22;
+    --text: #f3f4f6;
+    --muted: #9ca3af;
+    --border: #2a2f3a;
+    --accent: #3b82f6;
+    --accent-hover: #2563eb;
+    --danger: #f87171;
+    --danger-bg: rgba(239, 68, 68, 0.12);
+    --danger-border: rgba(239, 68, 68, 0.3);
+  }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  min-height: 100vh;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: var(--bg);
+  color: var(--text);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+}
+.card {
+  width: 100%;
+  max-width: 380px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 28px 24px;
+  box-shadow: 0 8px 30px rgba(0, 0, 0, 0.06);
+}
+h1 {
+  margin: 0 0 6px;
+  font-size: 20px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+.host {
+  margin: 0 0 18px;
+  font-size: 13px;
+  color: var(--muted);
+  word-break: break-all;
+}
+p {
+  margin: 0 0 16px;
+  font-size: 14px;
+  line-height: 1.6;
+  color: var(--muted);
+}
+.alert {
+  margin: 0 0 14px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--danger-border);
+  background: var(--danger-bg);
+  color: var(--danger);
+  font-size: 13px;
+  line-height: 1.5;
+}
+label {
+  display: block;
+  margin-bottom: 6px;
+  font-size: 13px;
+  font-weight: 500;
+}
+input[type="password"] {
+  width: 100%;
+  height: 40px;
+  padding: 0 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--text);
+  font-size: 15px;
+  outline: none;
+}
+input[type="password"]:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.2);
+}
+button {
+  width: 100%;
+  height: 40px;
+  margin-top: 14px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--accent);
+  color: #fff;
+  font-size: 14px;
+  font-weight: 500;
+  cursor: pointer;
+}
+button:hover { background: var(--accent-hover); }
+.note {
+  margin: 14px 0 0;
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.5;
+}
+code {
+  padding: 1px 5px;
+  border-radius: 4px;
+  border: 1px solid var(--border);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+}
+`
+
+function wrapDocument(title: string, body: string): string {
+  return `<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>${escapeHtml(title)}</title>
+<style>${SHARED_STYLES}</style>
+</head>
+<body>
+${body}
+</body>
+</html>
+`
+}
+
+/** Inputs for rendering the single-password remote login page. */
+export interface LoginPageOptions {
+  readonly host: string
+  readonly next: string
+  readonly configured: boolean
+  readonly error?: string | undefined
+  readonly retryAfterSeconds?: number | undefined
+}
+
+/**
+ * Render the standalone zero-dependency single-password login page.
+ * @param options - Display host, post-login target, config flag, and optional error state.
+ * @returns Complete HTML document string.
+ */
+export function renderLoginPage(options: LoginPageOptions): string {
+  if (!options.configured) return renderUnconfiguredPage(options.host)
+  const alert = options.retryAfterSeconds !== undefined
+    ? `<div class="alert" role="alert">尝试次数过多，请在 ${options.retryAfterSeconds} 秒后重试。</div>`
+    : options.error
+      ? `<div class="alert" role="alert">${escapeHtml(options.error)}</div>`
+      : ''
+  return wrapDocument(
+    'DeepSeek Harness 远程登录',
+    `<main class="card">
+  <h1>远程访问登录</h1>
+  <div class="host">${escapeHtml(options.host)}</div>
+  ${alert}
+  <form method="post" action="/auth/login">
+    <input type="hidden" name="next" value="${escapeHtml(options.next)}">
+    <label for="password">访问密码</label>
+    <input id="password" name="password" type="password" autocomplete="current-password" required autofocus>
+    <button type="submit">登录</button>
+  </form>
+  <p class="note">登录状态在当前浏览器保持有效，重启 DSH 不会使此密码失效。</p>
+</main>`,
+  )
+}
+
+/**
+ * Render the HTTP 503 page shown to remote browsers before a password is set locally.
+ * @param host - Request authority shown for operator confirmation.
+ * @returns Complete HTML document string.
+ */
+export function renderUnconfiguredPage(host: string): string {
+  return wrapDocument(
+    '尚未设置远程访问密码',
+    `<main class="card">
+  <h1>尚未设置远程访问密码</h1>
+  <div class="host">${escapeHtml(host)}</div>
+  <p>为确保安全，远程访问在设置密码前保持关闭。</p>
+  <p>请先在本机（<code>localhost</code>）打开 DeepSeek Harness，前往「设置 → 远程访问」设置密码后再刷新此页面。</p>
+</main>`,
+  )
+}
