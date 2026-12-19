@@ -1,6 +1,6 @@
 {
   "name": "dsh-auth",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Single-password remote access gate for DeepSeek Harness (DSH 0.3+) with localhost bypass and WebUI configuration",
   "type": "module",
   "license": "MIT",
@@ -24,8 +24,25 @@
   "files": [
     "lib",
     "cordis.patch.yml",
-    "README.md"
+    "README.md",
+    "LICENSE"
   ],
+  "keywords": [
+    "deepseek-harness",
+    "dsh",
+    "dsh-plugin",
+    "cordis",
+    "auth",
+    "reverse-proxy"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/GreyRaphael/dsh-auth.git"
+  },
+  "homepage": "https://github.com/GreyRaphael/dsh-auth#readme",
+  "bugs": {
+    "url": "https://github.com/GreyRaphael/dsh-auth/issues"
+  },
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml"

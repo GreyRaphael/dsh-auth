@@ -1,0 +1,23 @@
+# Changelog
+
+All notable changes to this project are documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [0.2.0] - 2026-12-19
+
+### Added
+
+- **单密码远程访问保护（DSH `0.3.0+`）**：基于 DSH 原生 `connection.authentication`、`webserver/request` 与 `webserver/upgrade` 扩展点实现单密码远程门禁（无需用户名），未设置密码前默认拒绝所有远程访问（fail-closed）。
+- **本机回环免密直通**：`localhost`、`127.0.0.1`、`[::1]`（且无非回环 `X-Forwarded-Host`）直接走 DSH 原生本地认证，不会弹出本插件登录页。
+- **WebUI「设置 → 远程访问」热配置**：支持在 WebUI 中直接设置、修改、清除远程密码，下线全部远程会话，以及动态增删允许的远程访问地址（`allowedHosts`，支持 `IP:端口` 或域名），保存后立即生效，无需手动修改 `cordis.patch.yml` 或重启。
+- **跨重启持久化会话与即时吊销**：密码哈希（`scrypt`）、版本 epoch 与 HMAC-SHA256 签名密钥原子保存在 `$DSH_HOME/dsh-auth/state.json`（权限 `0600`），默认会话有效期 7 天且不受 DSH 启动 `?token=...` 变化影响；改密、清密或主动吊销会立即轮换密钥并踢出活跃远程连接。
+- **登录防暴力破解限速**：支持通过配置项 `rateLimitMaxFailures`（默认 `5`）与 `rateLimitWindowSeconds`（默认 `60`）对连续失败请求触发临时锁定。
+- **GitHub Actions CI 与中文 Release 工作流**：新增 `ubuntu-latest` / `windows-latest` 双平台类型检查、测试、构建与 tarball 内容校验流水线，以及基于 `v*` 标签自动校验版本与中文发布说明并打包上传 `.tgz` 的 GitHub Release 工作流。
+
+### Security & Compatibility
+
+- **最小权限边界**：首次设置密码与清除密码仅允许本机执行，远程修改密码必须先验证当前密码。
+- **反代兼容性**：登录页采用 `same-origin` Referrer 策略，避免浏览器提交表单时发送 `Origin: null` 导致 `403`；`cookieSecure: auto` 自动识别 HTTPS 或 `X-Forwarded-Proto: https` 反代请求并启用 `Secure` Cookie。
+- **Windows 测试兼容**：在 `win32` 平台上跳过 POSIX `0o600` 文件模式位断言，保障跨平台 CI 测试稳定通过。
