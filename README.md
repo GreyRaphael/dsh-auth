@@ -13,6 +13,20 @@
 - **零外部存储依赖**：利用 DSH `0.3.0+` 原生 `webserver/authorize` 接缝，不 monkey-patch `webServer`，不依赖 `@deepseek-ai/dsh-storage-domain`。
 - **即时吊销**：修改密码、清除密码或点击「下线全部远程会话」会立即轮换密钥并释放远程 Peer，断开活跃 WebSocket。
 
+## 界面预览
+
+### WebUI 远程访问设置面板
+
+![WebUI 远程访问设置面板](./assets/screenshots/settings-remote-access.png)
+
+### 远程单密码登录页（浅色）
+
+![远程单密码登录页（浅色）](./assets/screenshots/login-page.png)
+
+### 远程单密码登录页（深色）
+
+![远程单密码登录页（深色）](./assets/screenshots/login-page-dark.png)
+
 ## 安装
 
 ### 方式一：通过 dsh-market 一键安装与更新
@@ -49,7 +63,7 @@ dsh plugin --profile web add .
 1. 重启 `dsh web`（仅首次安装插件时需要）。
 2. 在**本机**打开 `http://127.0.0.1:3080` 进入 DSH WebUI。
 3. 打开「设置 → 远程访问」：
-   - 在「允许的远程访问地址」中添加你的 VPS 地址或域名（如 `81.70.96.146:3080` 或 `dsh.example.com`），保存后**立即生效**。
+   - 在「允许的远程访问地址」中添加你的 VPS 地址或域名（如 `203.0.113.10:3080` 或 `dsh.example.com`），保存后**立即生效**。
    - 设置远程密码（默认至少 **8 位**，须同时包含大写字母、小写字母和数字）。
 4. 从远程浏览器打开 `http://<remote_ip>:3080`（或 `https://dsh.example.com`），输入密码即可登录。
 
