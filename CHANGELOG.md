@@ -5,6 +5,13 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.1] - 2026-12-19
+
+### Changed
+
+- **附加固定文件名 `dsh-auth.tgz` 发布资产**：Release 工作流在保留 `dsh-auth-<version>.tgz` 的同时额外上传无版本号的 `dsh-auth.tgz`，使 `dsh-market` / `awesome-dsh-plugin` 可通过 `releases/latest/download/dsh-auth.tgz` 提供免构建一键安装与自动版本检测更新，避免与 npm 上已有的同名包冲突。
+- **更新安装说明**：`README.md` 补充 `dsh-market` 插件市场与 GitHub Release 预构建包一键安装方式，并移除源码安装命令中的本机绝对路径。
+
 ## [0.2.0] - 2026-12-19
 
 ### Added

@@ -15,12 +15,25 @@
 
 ## 安装
 
-先在本地构建，再安装到 DSH `web` profile：
+### 方式一：通过 dsh-market 一键安装与更新
+
+收录进 [dsh-market](https://github.com/dsh-market/dsh-market)（目录：[awesome-dsh-plugin](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin)）后，在 DSH 插件市场搜索 `GreyRaphael/dsh-auth` 即可一键安装；后续发版时市场会自动检测新版本并支持点击更新。
+
+### 方式二：安装 GitHub Release 预构建包（推荐）
+
+免本地构建，直接使用最新 Release 的固定名 `.tgz` 安装（安装后同样支持在 `dsh-market` 中检测并点击更新）：
 
 ```sh
-cd /home/gewei/dsh-auth
+dsh plugin --profile web add https://github.com/GreyRaphael/dsh-auth/releases/latest/download/dsh-auth.tgz
+```
+
+### 方式三：从源码构建安装
+
+```sh
+git clone https://github.com/GreyRaphael/dsh-auth.git
+cd dsh-auth
 pnpm install && pnpm run build
-dsh plugin --profile web add /home/gewei/dsh-auth
+dsh plugin --profile web add .
 ```
 
 ## 反代与使用步骤
