@@ -14,7 +14,7 @@ import {
   RateLimiter,
   sanitizeNext,
 } from '../src/request-scope.ts'
-import { buildClearCookie, buildSessionCookie, parseCookie, shouldUseSecureCookie, signSessionToken, verifySessionToken } from '../src/session.ts'
+import { buildClearCookie, buildSessionCookie, getHeader, parseCookie, shouldUseSecureCookie, signSessionToken, verifySessionToken } from '../src/session.ts'
 import { AuthStateStore } from '../src/state.ts'
 
 const tempDirs: string[] = []
@@ -80,6 +80,10 @@ describe('session tokens and cookies', () => {
     expect(shouldUseSecureCookie('auto', 'http:', {})).toBe(false)
     expect(shouldUseSecureCookie('auto', 'https:', {})).toBe(true)
     expect(shouldUseSecureCookie('auto', 'http:', { 'x-forwarded-proto': 'https, http' })).toBe(true)
+
+    expect(getHeader({ Host: 'dsh.gewei.fun:8443', Cookie: 'dsh_auth=tok' }, 'host')).toBe('dsh.gewei.fun:8443')
+    expect(getHeader({ Cookie: ['a=1', 'b=2'] }, 'cookie')).toBe('a=1')
+    expect(getHeader(new Headers({ Host: 'dsh.gewei.fun:8443' }), 'host')).toBe('dsh.gewei.fun:8443')
   })
 })
 

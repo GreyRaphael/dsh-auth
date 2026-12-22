@@ -64,6 +64,7 @@ export interface WebServerLike {
 /** Minimal DSH 0.3 `connection` service interface consumed by dsh-auth. */
 export interface ConnectionLike {
   readonly allowsRemoteAuthorities: boolean
+  readonly trustedHosts?: readonly string[]
   admit(request: AuthRequestFacts): PeerAdmission
   createPeer(options: { readonly principal: { readonly kind: 'owner' } }): PeerScope
 }

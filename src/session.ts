@@ -23,6 +23,12 @@ export function getHeader(headers: HeaderBag, name: string): string | undefined 
   const direct = headers[name]
   if (typeof direct === 'string') return direct
   if (Array.isArray(direct)) return direct[0]
+  const lower = name.toLowerCase()
+  for (const [key, value] of Object.entries(headers)) {
+    if (key.toLowerCase() !== lower) continue
+    if (typeof value === 'string') return value
+    if (Array.isArray(value)) return value[0]
+  }
   return undefined
 }
 

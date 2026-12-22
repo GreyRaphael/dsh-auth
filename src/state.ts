@@ -148,6 +148,7 @@ export class AuthStateStore {
   private state: PersistedAuthState
   private persisted: boolean
   private writeChain: Promise<void> = Promise.resolve()
+  private readonly listeners = new Set<() => void>()
 
   /**
    * Load persisted auth state synchronously, or initialize an unconfigured in-memory state.
@@ -277,6 +278,12 @@ export class AuthStateStore {
     }), this.persisted || this.state.passwordHash !== null)
   }
 
+  /** Subscribe to committed state changes (password or allowedHosts updates). */
+  subscribe(listener: () => void): () => void {
+    this.listeners.add(listener)
+    return () => { this.listeners.delete(listener) }
+  }
+
   private async commit(
     updater: (current: PersistedAuthState) => PersistedAuthState,
     persist: boolean = true,
@@ -288,6 +295,7 @@ export class AuthStateStore {
         this.persisted = true
       }
       this.state = next
+      for (const listener of this.listeners) listener()
     })
     // Keep the queue alive even after a failed write.
     this.writeChain = task.catch(() => undefined)

@@ -1,6 +1,6 @@
-import type { Context } from '@deepseek-ai/cordis'
+import { symbols, type Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
-import './host-types.ts'
+import type { ConnectionLike } from './host-types.ts'
 import { renderUnconfiguredPage } from './login-page.ts'
 import { RemotePeerPool } from './peer-pool.ts'
 import {
@@ -67,6 +67,39 @@ const UNAUTHORIZED_UPGRADE = [
   'unauthorized',
 ].join('\r\n')
 
+function bindTrustedHostsSync(
+  connection: ConnectionLike,
+  state: AuthStateStore,
+): { readonly sync: () => void; readonly dispose: () => void } {
+  const original: unknown = Reflect.get(connection, symbols.original)
+  const raw = (original !== null && typeof original === 'object' ? original : connection) as {
+    trustedHosts?: unknown
+  }
+  const target = Array.isArray(raw.trustedHosts) ? raw.trustedHosts as string[] : undefined
+  if (target === undefined || Object.isFrozen(target)) {
+    return { sync() {}, dispose() {} }
+  }
+  const base = target.filter((entry): entry is string => typeof entry === 'string')
+  const sync = (): void => {
+    const managed = state.hasPassword ? state.allowedHosts : []
+    const merged = [...base]
+    const seen = new Set(merged.map(entry => entry.toLowerCase()))
+    for (const host of managed) {
+      const lower = host.toLowerCase()
+      if (!seen.has(lower)) {
+        seen.add(lower)
+        merged.push(host)
+      }
+    }
+    target.splice(0, target.length, ...merged)
+  }
+  const dispose = (): void => {
+    target.splice(0, target.length, ...base)
+  }
+  sync()
+  return { sync, dispose }
+}
+
 /**
  * Mount the single-password remote access gate onto DSH 0.3 native seams.
  * @param ctx - Cordis plugin context providing `webServer`, `connection`, and `connection.authentication`.
@@ -87,10 +120,22 @@ export function apply(ctx: Context, config: Config = {}): void {
 
   ctx.effect(() => () => peerPool.revokeAll(), 'dsh-auth: remote peer pool')
 
+  // Mirror active WebUI-managed allowedHosts into DSH's connection.trustedHosts array
+  // so sibling plugins using connection.admit() or connection.trustedHosts work without restarting.
+  const trustedHostsSync = bindTrustedHostsSync(ctx.connection, state)
+  ctx.effect(() => {
+    const unsubscribe = state.subscribe(() => trustedHostsSync.sync())
+    return () => {
+      unsubscribe()
+      trustedHostsSync.dispose()
+    }
+  }, 'dsh-auth: sync connection.trustedHosts')
+
   // Register the remote-only authentication provider; loopback requests defer to DSH native auth.
   ctx.effect(() => {
     const dispose = ctx['connection.authentication'].register({
       authenticate(request) {
+        if (request.signal?.aborted || request.socket?.destroyed) return undefined
         if (isLoopbackRequest(request.headers)) return undefined
         if (!hasValidRemoteSession(state, resolved.cookieName, request.headers)) return undefined
         return peerPool.current()
@@ -106,6 +151,9 @@ export function apply(ctx: Context, config: Config = {}): void {
     if (trust === 'unmatched') return undefined
     if (trust === 'forbidden') return { kind: 'deny', status: 403 }
     if (policy === 'anonymous') return { kind: 'allow' }
+    if (request.signal?.aborted || request.socket?.destroyed) {
+      return { kind: 'deny', status: 401 }
+    }
     if (!hasValidRemoteSession(state, resolved.cookieName, request.headers)) {
       return { kind: 'deny', status: 401 }
     }
@@ -172,7 +220,7 @@ export function apply(ctx: Context, config: Config = {}): void {
     }
     res.writeHead(401, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' })
     res.end('unauthorized')
-  })
+  }, { prepend: true })
 
   // Block remote WebSocket upgrades that lack a valid dsh-auth cookie.
   ctx.on('webserver/upgrade', async (req, socket, _head, _peer, next) => {
@@ -185,7 +233,7 @@ export function apply(ctx: Context, config: Config = {}): void {
       return
     }
     await next()
-  })
+  }, { prepend: true })
 
   const routes = buildAuthRoutes({
     state,

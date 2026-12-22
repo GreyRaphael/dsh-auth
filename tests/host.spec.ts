@@ -3,17 +3,27 @@ import type { AddressInfo } from 'node:net'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { Context } from '@deepseek-ai/cordis'
+import { Context, Service, symbols } from '@deepseek-ai/cordis'
 import { afterEach, describe, expect, it } from 'vitest'
 import * as dshAuth from '../src/index.ts'
-import type { AuthenticationProvider, PeerScope, WebAdmission, WebAuthPolicy, WebRoute } from '../src/host-types.ts'
-import { isLoopbackRequest } from '../src/request-scope.ts'
+import type { AuthRequestFacts, AuthenticationProvider, PeerAdmission, PeerScope, WebAdmission, WebAuthPolicy, WebRoute } from '../src/host-types.ts'
+import { evaluateAllowedHostTrust, isLoopbackRequest, matchesAllowedHost } from '../src/request-scope.ts'
 import { getHeader, parseCookie, type HeaderBag } from '../src/session.ts'
 
 interface TestHarness {
   readonly port: number
+  readonly ctx: Context
+  readonly connection: {
+    readonly trustedHosts: string[]
+    readonly allowsRemoteAuthorities: boolean
+    admit(req: AuthRequestFacts): PeerAdmission
+  }
+  readonly webServer: {
+    register(route: WebRoute): () => void
+  }
   readonly nativePeer: PeerScope
   readonly createdPeers: PeerScope[]
+  disposePlugin(): Promise<void>
   stop(): Promise<void>
 }
 
@@ -36,25 +46,25 @@ async function startHarness(options: {
   rateLimitMaxFailures?: number
 }): Promise<TestHarness> {
   const ctx = new Context()
-  const trustedHosts = options.trustedHosts ?? ['203.0.113.10:3080']
+  const trustedHosts = [...(options.trustedHosts ?? ['203.0.113.10:3080'])]
   const routes = new Map<string, WebRoute>()
   const providers = new Set<AuthenticationProvider>()
   const createdPeers: PeerScope[] = []
   const nativePeer = makePeer('native-owner')
 
-  const isTrustedHost = (headers: HeaderBag): boolean => {
+  const isTrustedHost = (headers: HeaderBag, hosts: readonly string[]): boolean => {
     if (isLoopbackRequest(headers)) return true
-    const host = (getHeader(headers, 'host') ?? '').toLowerCase()
-    return trustedHosts.includes(host)
+    return evaluateAllowedHostTrust(headers, hosts, 'http:') === 'trusted'
   }
 
-  const authenticate = (headers: HeaderBag): PeerScope | undefined => {
+  const authenticate = (request: AuthRequestFacts): PeerScope | undefined => {
+    if (request.signal?.aborted || request.socket?.destroyed) return undefined
     for (const provider of providers) {
-      const peer = provider.authenticate({ headers })
+      const peer = provider.authenticate(request)
       if (peer && !peer.signal.aborted) return peer
     }
     // Simulate DSH native local cookie when the test sends `x-native-cookie: 1`.
-    if (getHeader(headers, 'x-native-cookie') === '1') return nativePeer
+    if (getHeader(request.headers, 'x-native-cookie') === '1') return nativePeer
     return undefined
   }
 
@@ -66,18 +76,28 @@ async function startHarness(options: {
     },
   }
 
-  const connection = {
-    allowsRemoteAuthorities: trustedHosts.length > 0,
-    admit(req: { headers: IncomingMessage['headers'] }) {
-      if (!isTrustedHost(req.headers)) return { rejection: 403 as const }
-      const peer = authenticate(req.headers)
-      return peer ? { peer } : { rejection: 401 as const }
-    },
-    createPeer() {
+  // Mirror DSH 0.3 HostConnectionService: Cordis Service proxy + mutable trustedHosts + prototype admit().
+  class MockHostConnectionService extends Service {
+    trustedHosts: string[]
+    allowsRemoteAuthorities: boolean
+
+    constructor(serviceCtx: Context, hosts: string[]) {
+      super(serviceCtx, 'connection')
+      this.trustedHosts = hosts
+      this.allowsRemoteAuthorities = hosts.length > 0
+    }
+
+    admit(req: AuthRequestFacts): PeerAdmission {
+      if (!isTrustedHost(req.headers, this.trustedHosts)) return { rejection: 403 }
+      const peer = authenticate(req)
+      return peer ? { peer } : { rejection: 401 }
+    }
+
+    createPeer(): PeerScope {
       const peer = makePeer(`remote-${createdPeers.length + 1}`)
       createdPeers.push(peer)
       return peer
-    },
+    }
   }
 
   const authRegistry = {
@@ -88,7 +108,7 @@ async function startHarness(options: {
   }
 
   ctx.provide('webServer', webServer)
-  ctx.provide('connection', connection)
+  const rawConnection = new MockHostConnectionService(ctx, trustedHosts)
   ctx.provide('connection.authentication', authRegistry)
 
   // Register DSH's fallback authorize listener AFTER dsh-auth attaches (simulating connection loaded before dsh-auth via prepend).
@@ -99,9 +119,9 @@ async function startHarness(options: {
   }
 
   ctx.on('webserver/authorize', (request, policy) => {
-    if (!isTrustedHost(request.headers)) return { kind: 'deny', status: 403 }
+    if (!isTrustedHost(request.headers, rawConnection.trustedHosts)) return { kind: 'deny', status: 403 }
     if (policy === 'anonymous') return { kind: 'allow' }
-    const peer = authenticate(request.headers)
+    const peer = authenticate({ ...request, url: request.url.href })
     return peer ? { kind: 'allow', peer } : { kind: 'deny', status: 401 }
   })
 
@@ -156,12 +176,22 @@ async function startHarness(options: {
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
   const port = (server.address() as AddressInfo).port
 
-  const stop = async (): Promise<void> => {
-    await new Promise<void>((resolve) => server.close(() => resolve()))
+  let pluginDisposed = false
+  const disposePlugin = async (): Promise<void> => {
+    if (pluginDisposed) return
+    pluginDisposed = true
     await fiber.dispose()
   }
+
+  let stopped = false
+  const stop = async (): Promise<void> => {
+    if (stopped) return
+    stopped = true
+    await new Promise<void>((resolve) => server.close(() => resolve()))
+    await disposePlugin()
+  }
   cleanups.push(stop)
-  return { port, nativePeer, createdPeers, stop }
+  return { port, ctx, connection: rawConnection, webServer, nativePeer, createdPeers, disposePlugin, stop }
 }
 
 interface HttpResult {
@@ -527,6 +557,227 @@ describe('dsh-auth host integration', () => {
       expect(removed.status).toBe(200)
       expect(activePeer.signal.aborted).toBe(true)
       expect((await send(h.port, { path: '/', headers: { host: remoteHost, cookie: cookieHeader } })).status).toBe(403)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('syncs WebUI-managed allowedHosts into connection.trustedHosts without monkey-patching admit() for sibling plugins', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'dsh-auth-plugins-'))
+    const stateFile = join(dir, 'state.json')
+    try {
+      const h = await startHarness({ stateFile, trustedHosts: [] })
+      const localHost = `127.0.0.1:${h.port}`
+      const remoteDomain = 'dsh.gewei.fun'
+      const remoteHost = `${remoteDomain}:8443`
+      const remoteOrigin = `https://${remoteHost}`
+
+      // Verify the Cordis Service proxy wraps the raw connection instance and dsh-auth never patches admit().
+      const proxiedConnection = h.ctx.connection
+      expect(Reflect.get(proxiedConnection, symbols.original)).toBe(h.connection)
+      expect(Object.getOwnPropertyDescriptor(h.connection, 'admit')).toBeUndefined()
+
+      // Sibling plugin route mirroring dsh-market (connection.admit + connection.trustedHosts sameOrigin check)
+      // and dsh-remote (connection.admit inside route handler).
+      h.webServer.register({
+        kind: 'exact',
+        path: '/dsh-market/status',
+        handler(req, res) {
+          const admission = proxiedConnection.admit({ headers: req.headers, method: req.method, url: `http://${req.headers.host}${req.url}`, socket: req.socket })
+          if ('rejection' in admission) {
+            res.writeHead(admission.rejection)
+            res.end(`admit-denied:${admission.rejection}`)
+            return
+          }
+          if (req.method === 'POST') {
+            const trusted = proxiedConnection.trustedHosts ?? []
+            if (!matchesAllowedHost(getHeader(req.headers, 'host'), trusted, 'http:')) {
+              res.writeHead(403)
+              res.end('untrusted-origin')
+              return
+            }
+          }
+          res.writeHead(200, { 'content-type': 'application/json' })
+          res.end(JSON.stringify({ ok: true, peer: admission.peer.id, trustedHosts: proxiedConnection.trustedHosts }))
+        },
+      })
+
+      // 1. Add port-less domain before password setup: stays fail-closed and does NOT leak into connection.trustedHosts yet.
+      expect((await send(h.port, {
+        method: 'POST',
+        path: '/auth/api/hosts',
+        headers: { host: localHost, 'content-type': 'application/json', 'x-native-cookie': '1' },
+        body: JSON.stringify({ hosts: [remoteDomain] }),
+      })).status).toBe(200)
+      expect(h.connection.trustedHosts).toEqual([])
+      expect(h.connection.allowsRemoteAuthorities).toBe(false)
+      expect(proxiedConnection.admit({ headers: { host: remoteHost, 'x-native-cookie': '1' } })).toEqual({ rejection: 403 })
+
+      // 2. Set password locally -> connection.trustedHosts syncs live without mutating allowsRemoteAuthorities or admit().
+      expect((await send(h.port, {
+        method: 'POST',
+        path: '/auth/api/password',
+        headers: { host: localHost, 'content-type': 'application/json', 'x-native-cookie': '1' },
+        body: JSON.stringify({ password: 'Pass1234' }),
+      })).status).toBe(200)
+      expect(h.connection.trustedHosts).toEqual([remoteDomain])
+      expect(h.connection.allowsRemoteAuthorities).toBe(false)
+      expect(Object.getOwnPropertyDescriptor(h.connection, 'admit')).toBeUndefined()
+
+      const statusRes = await send(h.port, {
+        path: '/auth/api/status',
+        headers: { host: localHost, 'x-native-cookie': '1' },
+      })
+      expect(JSON.parse(statusRes.body).allowsRemoteAuthorities).toBe(false)
+
+      // 3. Sign in remotely over HTTPS reverse proxy on custom port :8443.
+      const login = await send(h.port, {
+        method: 'POST',
+        path: '/auth/login',
+        headers: {
+          host: remoteHost,
+          origin: remoteOrigin,
+          'x-forwarded-proto': 'https',
+          'content-type': 'application/x-www-form-urlencoded',
+        },
+        body: 'password=Pass1234&next=%2F',
+      })
+      expect(login.status).toBe(302)
+      expect(String(login.headers['set-cookie'])).toContain('; Secure')
+      const cookieVal = parseCookie(String(login.headers['set-cookie']).split(';')[0], 'dsh_auth')
+      const cookieHeader = `dsh_auth=${cookieVal}`
+
+      // 4. Sibling plugin GET and POST work over https://dsh.gewei.fun:8443 through native admit() and synced trustedHosts.
+      const pluginGet = await send(h.port, {
+        path: '/dsh-market/status',
+        headers: { host: remoteHost, 'sec-fetch-site': 'same-origin', cookie: cookieHeader },
+      })
+      expect(pluginGet.status).toBe(200)
+      expect(JSON.parse(pluginGet.body)).toMatchObject({ ok: true, trustedHosts: [remoteDomain] })
+
+      const pluginPost = await send(h.port, {
+        method: 'POST',
+        path: '/dsh-market/status',
+        headers: { host: remoteHost, origin: remoteOrigin, 'sec-fetch-site': 'same-origin', cookie: cookieHeader },
+      })
+      expect(pluginPost.status).toBe(200)
+      expect(JSON.parse(pluginPost.body).ok).toBe(true)
+
+      // 5. Unauthenticated remote requests to sibling plugin (even with stale native cookie) are blocked before reaching handler.
+      const stalePluginGet = await send(h.port, {
+        path: '/dsh-market/status',
+        headers: { host: remoteHost, 'x-native-cookie': '1' },
+      })
+      expect(stalePluginGet.status).toBe(401)
+      expect(proxiedConnection.admit({ headers: { host: remoteHost, 'sec-fetch-site': 'cross-site', cookie: cookieHeader } })).toEqual({ rejection: 403 })
+      expect(proxiedConnection.admit({ headers: { host: remoteHost, origin: 'https://evil.example', cookie: cookieHeader } })).toEqual({ rejection: 403 })
+      expect(proxiedConnection.admit({ headers: { Host: remoteHost, Cookie: cookieHeader } })).toMatchObject({ peer: { id: 'remote-1' } })
+      const aborted = new AbortController()
+      aborted.abort()
+      expect(proxiedConnection.admit({ headers: { host: remoteHost, cookie: cookieHeader }, signal: aborted.signal })).toEqual({ rejection: 401 })
+
+      // 6. Clearing password removes managed hosts from connection.trustedHosts immediately.
+      expect((await send(h.port, {
+        method: 'DELETE',
+        path: '/auth/api/password',
+        headers: { host: localHost, 'x-native-cookie': '1' },
+      })).status).toBe(200)
+      expect(h.connection.trustedHosts).toEqual([])
+
+      // 7. Re-set password, then unload dsh-auth -> cleanly restores trustedHosts.
+      expect((await send(h.port, {
+        method: 'POST',
+        path: '/auth/api/password',
+        headers: { host: localHost, 'content-type': 'application/json', 'x-native-cookie': '1' },
+        body: JSON.stringify({ password: 'Pass1234' }),
+      })).status).toBe(200)
+      expect(h.connection.trustedHosts).toEqual([remoteDomain])
+
+      await h.disposePlugin()
+      expect(h.connection.trustedHosts).toEqual([])
+      expect(h.connection.admit({ headers: { host: remoteHost, cookie: cookieHeader } })).toEqual({ rejection: 403 })
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('preserves externally configured trustedHosts and prepends request/upgrade gates ahead of earlier native listeners', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'dsh-auth-external-hosts-'))
+    const stateFile = join(dir, 'state.json')
+    try {
+      const h = await startHarness({ stateFile, trustedHosts: ['external.example:3080'] })
+      const localHost = `127.0.0.1:${h.port}`
+
+      // Register a native token-exchange listener AFTER dsh-auth, then reload dsh-auth so it loads AFTER the native listener
+      // (matching real DSH boot where dsh-web-app loads authentication-token before dsh-auth).
+      let nativeExchangeHit = false
+      let nativeUpgradeHit = false
+      h.ctx.on('webserver/request', async (req, res, next) => {
+        const url = new URL(req.url ?? '/', 'http://dsh.invalid')
+        if (url.pathname === '/' && url.searchParams.has('token')) {
+          nativeExchangeHit = true
+          res.writeHead(303, { location: '/' })
+          res.end()
+          return
+        }
+        await next()
+      })
+      h.ctx.on('webserver/upgrade', async (_req, _socket, _head, _peer, next) => {
+        nativeUpgradeHit = true
+        await next()
+      })
+
+      await h.disposePlugin()
+      const reloadedFiber = h.ctx.plugin(dshAuth, { stateFile })
+      await reloadedFiber
+      try {
+        expect((await send(h.port, {
+          method: 'POST',
+          path: '/auth/api/hosts',
+          headers: { host: localHost, 'content-type': 'application/json', 'x-native-cookie': '1' },
+          body: JSON.stringify({ hosts: ['dsh.gewei.fun'] }),
+        })).status).toBe(200)
+        expect((await send(h.port, {
+          method: 'POST',
+          path: '/auth/api/password',
+          headers: { host: localHost, 'content-type': 'application/json', 'x-native-cookie': '1' },
+          body: JSON.stringify({ password: 'Pass1234' }),
+        })).status).toBe(200)
+
+        expect(h.connection.trustedHosts).toEqual(['external.example:3080', 'dsh.gewei.fun'])
+        const statusRes = await send(h.port, {
+          path: '/auth/api/status',
+          headers: { host: localHost, 'x-native-cookie': '1' },
+        })
+        expect(JSON.parse(statusRes.body).allowsRemoteAuthorities).toBe(true)
+
+        // Remote /?token=... must be intercepted by dsh-auth BEFORE the earlier native token-exchange listener runs.
+        const tokenAttempt = await send(h.port, {
+          path: '/?token=launch-secret',
+          headers: { host: 'external.example:3080', accept: 'text/html' },
+        })
+        expect(tokenAttempt.status).toBe(302)
+        expect(tokenAttempt.headers.location).toContain('/auth/login')
+        expect(nativeExchangeHit).toBe(false)
+
+        // Remote WebSocket upgrade with stale native cookie must be blocked BEFORE earlier native upgrade listeners run.
+        const wsAttempt = await sendUpgrade(h.port, { host: 'external.example:3080', 'x-native-cookie': '1' })
+        expect(wsAttempt).toContain('401')
+        expect(nativeUpgradeHit).toBe(false)
+
+        // Localhost /?token=... still bypasses dsh-auth and reaches the native token-exchange listener.
+        const localToken = await send(h.port, {
+          path: '/?token=launch-secret',
+          headers: { host: localHost, accept: 'text/html' },
+        })
+        expect(localToken.status).toBe(303)
+        expect(nativeExchangeHit).toBe(true)
+      } finally {
+        await reloadedFiber.dispose()
+      }
+
+      expect(h.connection.trustedHosts).toEqual(['external.example:3080'])
+      expect(h.connection.allowsRemoteAuthorities).toBe(true)
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }

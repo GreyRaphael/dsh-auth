@@ -10,7 +10,7 @@
 - **本机免弹窗**：`localhost` / `127.0.0.1` / `[::1]`（且无非回环 `X-Forwarded-Host`）直接走 DSH 原生本地认证，不会弹出本插件密码页。
 - **跨重启持久登录**：密码哈希（`scrypt`）、版本 epoch 与签名密钥原子保存在 `$DSH_HOME/dsh-auth/state.json`（权限 `0600`），完全不依赖 DSH 每次启动生成的 `?token=...`，重启 DSH 后远程登录 Cookie 继续有效（默认 7 天；密码本身永久有效）。
 - **纯 WebUI 配置（无需改 `cordis.patch.yml`）**：在 DSH WebUI「设置 → 远程访问」（或「插件 → dsh-auth」）即可增删允许的远程访问地址（`IP:端口` 或域名）以及设置/修改/清除密码、下线全部远程会话，保存后立即生效、无需重启或独立 CLI。
-- **零外部存储依赖**：利用 DSH `0.3.0+` 原生 `webserver/authorize` 接缝，不 monkey-patch `webServer`，不依赖 `@deepseek-ai/dsh-storage-domain`。
+- **零外部存储依赖**：利用 DSH `0.3.0+` 原生 `webserver/authorize` 接缝，并热同步 WebUI 白名单到 `connection.trustedHosts`（使 `dsh-market`、`dsh-remote` 等已安装插件无需修改 `cordis.patch.yml` 即可在反代域名下正常工作），不 monkey-patch `webServer` 或 `connection.admit`，不依赖 `@deepseek-ai/dsh-storage-domain`。
 - **即时吊销**：修改密码、清除密码或点击「下线全部远程会话」会立即轮换密钥并释放远程 Peer，断开活跃 WebSocket。
 
 ## 界面预览
@@ -57,6 +57,7 @@ dsh plugin --profile web add .
 - `wstunnel` 示例：`-R tcp://0.0.0.0:3080:127.0.0.1:3080`
 - `frp` 示例：在 `frpc.toml` 中配置 `localIP = "127.0.0.1"`、`localPort = 3080`、`remotePort = 3080`
 - Caddy HTTPS 示例：直接 `reverse_proxy 127.0.0.1:3080`（不要改写 `Host` 头）
+- Nginx HTTPS 示例（特别是使用 `:8443` 等非标准端口时）：务必设置 `proxy_set_header Host $http_host;`（**不要用 `$host`**，否则会丢掉 `:8443` 端口导致浏览器 `Origin` 校验返回 `403`）、`proxy_set_header X-Forwarded-Proto $scheme;`，以及 WebSocket 所需的 `proxy_http_version 1.1; proxy_set_header Upgrade $http_upgrade; proxy_set_header Connection "upgrade";`
 
 然后只需在 WebUI 完成配置，**无需手动编辑 `cordis.patch.yml`**：
 
