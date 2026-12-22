@@ -5,6 +5,17 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.3] - 2026-12-22
+
+### Fixed
+
+- **修复反代域名下其他已安装插件返回 403 的问题**：当仅在 WebUI「设置 → 远程访问」配置允许的远程访问地址（未在 `cordis.patch.yml` / `--trusted-host` 中重复声明）时，插件现会在已设密状态下热同步白名单至 DSH 的 `connection.trustedHosts` 数组，使调用 `connection.admit()` 或校验 `connection.trustedHosts` 的兄弟插件（如 `dsh-market`、`dsh-remote` 等）无需重启即可在反代域名下正常工作；清除密码或卸载插件时自动还原原白名单，不 monkey-patch `connection.admit`。
+
+### Security & Compatibility
+
+- **前置远程请求与 WebSocket 门禁**：为 `webserver/request` 与 `webserver/upgrade` 监听器启用 `prepend: true`，确保远程未认证请求先于宿主默认加载的 `authentication-token`（`/?token=`）与 `remote-connection` 监听器被拦截，并补充已取消信号 / 已销毁 Socket 的拒绝判定与大小写不敏感请求头读取兜底。
+- **精简类型声明与补充反代说明**：移除发布产物 `lib/index.d.ts` 中多余的宿主 Cordis 模块扩展声明，并在 `README.md` 补充 Nginx 非标准端口反代配置注意事项（`Host $http_host`）。
+
 ## [0.2.2] - 2026-12-19
 
 ### Changed
